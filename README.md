@@ -18,7 +18,8 @@ Sistema web para comparar preços de produtos odontológicos da **Dental Odonto 
    o SKU 143026 "Sonda Exploradora - ICE" é a Nº47 —, então ela é somada ao nome usado na comparação
 3. Gera termos de busca a partir do nome (`matching.build_queries`) e consulta as 6 lojas em paralelo.
    Em cada loja a busca é em cascata: se o 1º termo não trouxer um produto "exato", tenta o próximo
-   (EAN, só na Dental Shop → sem marca → com marca → núcleo curto → "1ª palavra + códigos + marca").
+   (EAN, só na Dental Shop → sem marca → com marca → núcleo curto → "1ª palavra + códigos + marca" →
+   grafia alternativa do vocabulário odontológico, ex.: "Boticão" → "Fórceps").
    Em nomes longos, códigos de modelo/cor (Z350, A2) têm prioridade nos termos
    - cada **variação** das lojas (tamanho, numeração, cor) vira um item com SKU, preço e estoque próprios:
      `Specifications` na SmartHint (Cremer/Speed/Paiva) e `items` na VTEX (Shop)
@@ -56,22 +57,48 @@ Sistema web para comparar preços de produtos odontológicos da **Dental Odonto 
 | Códigos de modelo | Z350 × Z250 |
 | "com X" × "sem X" | Luva **com** pó × **sem** pó |
 | Kit / DuoPack × unidade, combos com "+" ou "grátis" | "Kit Resina + 30 Discos" |
-| Pares opostos | infantil × adulto, procedimento × cirúrgica, curta × longa, superior × inferior, látex × nitrilo |
+| Tipo de produto (léxico odontológico) | "Disco de Lixa Sof-Lex" × "**Tira** de Lixa Sof-Lex" → conflito; "Boticão" = "Fórceps" |
+| Atributos excludentes | infantil × adulto, procedimento × cirúrgica, extra curta × curta × longa, látex × nitrilo, lima **K × H**, broca **FG × CA × PM**, diamantada × carbide, auto × termo × fotopolimerizável, adição × condensação, leve × regular × pesada, lidocaína × articaína, epinefrina × felipressina, seda × nylon, carbamida × hidrogênio. Sem o atributo de um lado, a palavra conta meio ponto |
+| Versões da linha | "Z350 XT" × "Z350 XT **Flow**", "Opus" × "Opus **Bulk Fill**" → conflito |
+| Regras por tipo | agulha: 30G = 0,3 mm (não 30 gramas), 30G × 27G é conflito; lima: 1ª série = Nº 15–40, e Nº25 × série 15–40 é conflito; anestésico: 1:100.000 = 1:100 (abreviação de algumas lojas), 1:50.000 × 1:100.000 é conflito, e com epinefrina = com vasoconstritor; sutura: 4-0 × 5-0 |
+| Variação não confirmada | a Odonto Master informa cor/modelo (A1B), tamanho (PP) ou numeração (lima Nº25) e o concorrente não traz nenhum → no máximo "provável" |
+| Linha → marca | "Filtek Z350" sem marca → Solventum; "Valo" → Ultradent; "Septanest" → Septodont (articaína) |
 | "não X" / sem modificador | Estéril × **Não** Estéril; "Luva Látex Pó" × "Luva Látex **Sem** Pó" |
-| Sinônimos | c/ = com, s/ = sem, "powder free" = sem pó, talco = pó, nitrílica = nitrilo; no nome do produto, cordless/wireless = sem fio e cores em inglês = português, sem gênero (Black = Preto = Preta) |
-| Descritivos genéricos | "Led" e "Bivolt" sem par do outro lado não contam como palavra ausente/extra |
+| Sinônimos | c/ = com, s/ = sem, "powder free" = sem pó, talco = pó, nitrílica = nitrilo; no nome do produto, cordless/wireless = sem fio e cores em inglês = português, sem gênero (Black = Preto = Preta), e o vocabulário odontológico (ponta diamantada = broca diamantada, K-File = Lima K, dique = lençol de borracha, bracket = braquete, PVS = silicone de adição, putty = pesada, adrenalina = epinefrina, carpule = tubete…) |
+| Descritivos genéricos | "Led", "Bivolt", "Odontológico", "Descartável", "Composta", "Gengival"… sem par do outro lado não contam como palavra ausente/extra |
 | Erro de digitação | letra dobrada ("Radii-Call" = "Radii Cal"); palavras de 5+ letras quase iguais |
 | Acessório **para** o produto | "Baterias **para** Fotopolimerizador Valo" × "Fotopolimerizador Valo" → conflito |
-| Quantidades e unidades | "c/ 100" = "Cx 100" = "100 un"; 1 L = 1000 ml; 1 kg = 1000 g; Nº05 = Nº 5 |
+| Quantidades e unidades | "c/ 100" = "Cx 100" = "100 un" = "100 tubetes"; 1 L = 1000 ml; 1 kg = 1000 g; Nº05 = Nº 5; 1:100.000 = 1:100000; "0,3x21mm" = "0,3 x 21 mm" |
 | Códigos com letra | 18**L** × 18**R** (fórceps) e "3M" não são lidos como litros/metros |
 | Tamanho | Luva **G** × **M**; "Grande" = G, "Extra Pequeno" = PP |
 | EAN | igual → exato; diferente → no máximo provável |
 | Embalagem pela descrição | "Kit com 2 Seringas… + 1 Primer" × "Embalagem com 1 seringa de 4g"; 30 × 60 unidades; 2,5 g × 5 g. Itens listados com "+", ";", vírgula ou "Acompanha" ("1 unidade. Acompanha 4 baterias, 1 fonte") são kit. Acessórios ("+ 1 ponteira", "+ mandril") não tornam o item kit |
 | Marca (API da loja e sufixo " - Marca"), com aliases | 3M = Solventum, Millennium = Golgran |
 
-Aliases de marca, pares opostos e sinônimos ficam em `matching.py` (`BRAND_ALIASES`, `_OPPOSITES`,
-`_SYNONYMS`, `_NAME_SYNONYMS`, `_WEAK_WORDS`) e podem ser ampliados, assim como as unidades e acessórios de embalagem (`_CONTAINER_UNITS`,
-`_ITEM_UNITS`, `_UNIT_ALIASES`, `_ACCESSORIES`). Depois de mudar uma regra, rode os testes (abaixo).
+Aliases de marca e sinônimos gerais ficam em `matching.py` (`BRAND_ALIASES`, `_SYNONYMS`, `_NAME_SYNONYMS`),
+assim como as unidades e acessórios de embalagem (`_CONTAINER_UNITS`, `_ITEM_UNITS`, `_UNIT_ALIASES`, `_ACCESSORIES`).
+Depois de mudar uma regra, rode os testes (abaixo).
+
+### Conhecimento odontológico (`odontologia.py`)
+
+O vocabulário odontológico fica em um módulo próprio, só com tabelas e regras pequenas. Os textos são
+escritos normalizados (minúsculas, sem acento); nas frases, "de/do/da" entre as palavras e o plural são
+opcionais. Para ensinar algo novo ao comparador:
+
+| Tabela | Para quê | Exemplo de acréscimo |
+|--------|----------|----------------------|
+| `TERMOS` | nomes alternativos → forma canônica | `"forceps": ("boticao", "forcep")` |
+| `TIPOS` | tipo do produto pelas 3 primeiras palavras do nome (tipos diferentes = conflito) | `"cureta": ("cureta",)` |
+| `FACETAS` | atributos excludentes (valores diferentes nos dois lados = conflito) | `"haste": {"fg": ("fg",), "ca": ("ca", "ra")}` |
+| `VARIANTES` | versões da linha (de um lado só = conflito) | `"flow"` |
+| `PALAVRAS_FRACAS` | descritivos que não contam quando faltam do outro lado | `"descartavel"` |
+| `LINHAS` | linha comercial → marca (e atributo implícito) | `_linhas("fgm", ("vittra",))` |
+| `ALIASES_BUSCA` | grafia alternativa usada como último termo da busca nas lojas | `("boticao", "forceps")` |
+
+Regras que dependem do tipo (calibre de agulha, numeração e série de limas, proporção do vasoconstritor,
+numeração de fio de sutura) ficam em `aplicar_contexto` e `especificacao_do_tipo`; especificações diferentes
+dos dois lados (`ESPECIFICACOES`) são conflito. Quando o nome do concorrente não indica o tipo, a categoria da loja é usada
+(`matching.with_category`), exceto em acessórios ("… para …").
 
 ### Testes
 
@@ -177,6 +204,7 @@ Preços/
 ├── app.py                  # Servidor Flask (interface web + API JSON)
 ├── comparator.py           # Orquestração: busca em cascata, cache, ranqueamento, delta de preço
 ├── matching.py             # Normalização de nomes, pontuação e termos de busca
+├── odontologia.py          # Vocabulário odontológico: sinônimos, tipos, atributos, linhas → marca
 ├── requirements.txt        # Dependências Python
 ├── tests/                  # Testes offline (python -m unittest discover -s tests)
 ├── scrapers/

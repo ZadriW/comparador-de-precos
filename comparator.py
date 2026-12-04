@@ -57,6 +57,7 @@ from matching import (
     same_kind,
     score,
     score_package,
+    with_category,
     with_package,
 )
 from scrapers.base import ScraperError
@@ -398,6 +399,11 @@ def _product_key(prod: DentalCremerProduct) -> str:
     return prod.nome
 
 
+def _name_signature(prod: DentalCremerProduct) -> ProductSignature:
+    """Assinatura do nome, com o tipo pela categoria da loja se o nome não o tiver."""
+    return with_category(parse_name(prod.nome, prod.marca or None), prod.categoria)
+
+
 def _score_product(
     ref_sig: ProductSignature,
     ref_ean: str,
@@ -413,7 +419,7 @@ def _score_product(
     nota. EAN idêntico é o mesmo produto, seja qual for o nome; EAN
     diferente indica outra variante/embalagem e limita a nota a "provável".
     """
-    name_sig = parse_name(prod.nome, prod.marca or None)
+    name_sig = _name_signature(prod)
     cand_pkg = parse_package(prod.descricao)
     cand_sig = with_package(name_sig, cand_pkg, ref_sig.is_kit)
     if ref_pkg and ref_pkg.is_kit and cand_sig.is_kit and cand_sig.is_combo != ref_sig.is_combo:
@@ -761,7 +767,7 @@ class PriceComparator:
                 and ms.brand_match is not False
                 and not ms.conflict
                 and not item.price_outlier
-                and same_kind(ref_sig, parse_name(prod.nome, prod.marca or None))
+                and same_kind(ref_sig, _name_signature(prod))
             ):
                 alternativas.append(item)
             if ms.value < self.relevance_threshold:

@@ -13,6 +13,12 @@ Cada nome vira uma ``ProductSignature`` com:
                 modificador, a palavra presente no nome conta como "com"
   - sizes     : tamanho canônico (PP, P, M, G, GG; "Grande" → G)
   - is_kit    : kit, combo, "+", grátis, brinde, "10 caixas"…
+  - kind      : tipo de produto (resina, lima, luva…), pelo léxico odontológico
+  - facets    : atributos excludentes (látex × nitrilo, lima K × H, FG × CA)
+  - variants  : versões de uma linha (Flow, Bulk Fill)
+
+O conhecimento odontológico (sinônimos, tipos, atributos, linhas → marca)
+fica em ``odontologia.py``.
 
 ``score()`` combina essas partes em uma nota de 0 a 1. A marca não entra na
 nota: ela só indica se o item é comparável (``brand_match``) ou um similar
@@ -29,6 +35,8 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from typing import Optional
+
+import odontologia as odonto
 
 # ---------------------------------------------------------------------------
 # Parâmetros
@@ -74,27 +82,6 @@ _GENERIC_BRAND_WORDS = frozenset(
     {"dental", "odonto", "brasil", "produtos", "industria", "medical", "lab"}
 )
 
-# Pares de palavras que indicam itens diferentes quando aparecem cruzadas
-_OPPOSITES = (
-    ("infantil", "adulto"),
-    ("reta", "curva"),
-    ("reto", "curvo"),
-    ("fino", "grosso"),
-    ("fina", "grossa"),
-    ("procedimento", "cirurgica"),
-    ("procedimento", "cirurgico"),
-    ("curta", "longa"),
-    ("curto", "longo"),
-    ("superior", "inferior"),
-    ("direito", "esquerdo"),
-    ("direita", "esquerda"),
-    ("mesial", "distal"),
-    ("macho", "femea"),
-    ("latex", "nitrilo"),
-    ("latex", "vinil"),
-    ("nitrilo", "vinil"),
-)
-
 # Marca canônica → nomes alternativos (já normalizados: minúsculas, sem acento,
 # pontos e hífens viram espaço). Amplie aqui quando surgirem novas grafias.
 BRAND_ALIASES: dict[str, set[str]] = {
@@ -113,6 +100,8 @@ BRAND_ALIASES: dict[str, set[str]] = {
     "gc": {"gc america", "gc corporation"},
     "prevest denpro": {"prevest"},
     "ultradent": {"ultradent products"},
+    "fgm": {"dentscare", "fgm produtos odontologicos"},
+    "dabi atlante": {"dabi"},
 }
 
 # Sinônimos aplicados em normalize() (depois de remover acentos)
@@ -141,10 +130,6 @@ _NAME_SYNONYMS = (
     (re.compile(r"\b(?:orange|laranjas)\b"), "laranja"),
 )
 
-# Descritivos genéricos: sem par do outro lado, não contam como palavra ausente
-# nem extra ("Fotopolimerizador Led …" × "Fotopolimerizador … Bivolt")
-_WEAK_WORDS = frozenset({"led", "bivolt"})
-
 # Palavras que negam a seguinte: "sem pó", "não estéril"
 _NEGATIONS = frozenset({"sem", "nao"})
 
@@ -157,9 +142,17 @@ for _canon, _aliases in BRAND_ALIASES.items():
 _DASHES = str.maketrans({"–": "-", "—": "-", "‐": "-", "‑": "-"})
 
 _DOUBLED_RE = re.compile(r"(.)\1+")
+# Separador de milhar: "1:100.000", "1.000 unidades"
+_THOUSANDS_RE = re.compile(r"(?<![\d.,])([1-9]\d{0,2})((?:\.\d{3})+)(?!\d|[.,]\d)")
+# Quantidade de itens no nome: "100un", "50 tubetes", "c/ 20 cápsulas"
+_NAME_QTY_RE = re.compile(
+    r"\b(\d+)\s*(?:un|und|unid|unidades?|pcs|pecas|tubetes?|carpules?|ampolas?"
+    r"|envelopes?|capsulas?|rolos?|saches?)\b"
+)
 _NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)?)(ml|mg|g|kg|l|mm|cm|m)?$")
 _QTY_RE = re.compile(r"^q(\d+)$")
-_BOX_RE = re.compile(r"\b\d+\s*(?:caixas|caixa|cx|cxs|pacotes|frascos)\b")
+# "10 caixas" é kit; "3% Cx 50" não (o número seguinte é a quantidade da caixa)
+_BOX_RE = re.compile(r"\b\d+\s*(?:caixas|caixa|cx|cxs|pacotes|frascos)\b(?!\s+q?\d)")
 # "Cx 100", "Caixa com 100", "Pacote c/ 50" → quantidade (q100), exceto medidas
 _PACK_QTY_RE = re.compile(
     r"\b(cx|cxs|caixa|pct|pacote|embalagem|frasco)\s+(?:com\s+)?(\d+)\b"
@@ -185,7 +178,8 @@ def normalize(text: str) -> str:
     - minúsculas, sem acentos, sem ™ ® ©
     - "Nº 5", "N°5", "n.5" → "5"
     - "1,2" → "1.2";  "20 ml" → "20ml"
-    - "c/ 100", "100un", "1 UN", "Cx 100" → "q100" / "q1" (quantidade)
+    - "1.000" → "1000" (milhar); "0,3x21mm" → "0.3 x 21mm"
+    - "c/ 100", "100un", "1 UN", "Cx 100", "50 tubetes" → "q100" / "q1" / "q50"
     - "c/ pó" → "com po", "s/ pó" e "powder free" → "sem po", "talco" → "po",
       "nitrílica" → "nitrilo"
     - "+" vira token próprio; demais símbolos viram espaço
@@ -198,11 +192,11 @@ def normalize(text: str) -> str:
     t = _strip_accents(t)
     for pattern, repl in _SYNONYMS:
         t = pattern.sub(repl, t)
+    t = _THOUSANDS_RE.sub(lambda m: m.group(1) + m.group(2).replace(".", ""), t)
     t = re.sub(r"(\d),(\d)", r"\1.\2", t)
+    t = re.sub(r"(\d)\s*x\s*(?=\d)", r"\1 x ", t)
+    t = _NAME_QTY_RE.sub(r" q\1 ", t)
     t = re.sub(r"\bc\s*/\s*(\d+)", r" q\1 ", t)
-    t = re.sub(
-        r"\b(\d+)\s*(?:un|und|unid|unidade|unidades|pcs|pecas)\b", r" q\1 ", t
-    )
     t = _PACK_QTY_RE.sub(r"\1 q\2", t)
     t = re.sub(r"(\d(?:\.\d+)?)\s+(ml|mg|g|kg|l|mm|cm|m)\b", r"\1\2", t)
     t = t.replace("+", " + ")
@@ -350,13 +344,19 @@ class ProductSignature:
     brand: str
     brand_keys: set[str] = field(default_factory=set)
     modifiers: dict[str, bool] = field(default_factory=dict)
-    flags: set[str] = field(default_factory=set)
     sizes: set[str] = field(default_factory=set)
     is_kit: bool = False
     is_combo: bool = False
     # Acessório de outro produto: 1ª palavra depois de "para" ("Baterias para
-    # Fotopolimerizador Valo" → "fotopolimerizador")
+    # Fotopolimerizador Valo" → "fotopolimerizador") e o tipo dela
     accessory_of: str = ""
+    accessory_kind: str = ""
+    # Tipo de produto ("resina", "lima"…; "" = não identificado)
+    kind: str = ""
+    # Atributos excludentes: faceta → valores ({"material da luva": {"latex"}})
+    facets: dict[str, set[str]] = field(default_factory=dict)
+    # Versões da linha presentes no nome ({"flow"})
+    variants: set[str] = field(default_factory=set)
 
 
 def parse_name(name: str, brand: Optional[str] = None) -> ProductSignature:
@@ -384,7 +384,19 @@ def parse_name(name: str, brand: Optional[str] = None) -> ProductSignature:
     normalized = normalize(base)
     for pattern, repl in _NAME_SYNONYMS:
         normalized = pattern.sub(repl, normalized)
+    # Vocabulário odontológico: nomes alternativos → forma canônica e regras
+    # que dependem do tipo de produto (calibre de agulha, série de limas…)
+    normalized = odonto.aplicar_termos(normalized)
+    kind = odonto.detectar_tipo(normalized.split())
+    normalized = odonto.aplicar_contexto(kind, normalized)
     tokens = normalized.split()
+
+    # Linha comercial → marca ("Filtek Z350" → Solventum) e atributos
+    # implícitos ("Septanest" → articaína)
+    line_brands, line_facets = odonto.detectar_linhas(normalized)
+    brand_keys |= line_brands
+    if not kind and "sal anestesico" in line_facets:
+        kind = "anestesico"
 
     is_kit = any(t in _KIT_WORDS for t in tokens) or bool(_BOX_RE.search(normalized))
     is_combo = any(t in _COMBO_WORDS for t in tokens)
@@ -398,17 +410,22 @@ def parse_name(name: str, brand: Optional[str] = None) -> ProductSignature:
             if nxt and nxt != "com" and nxt not in _NEGATIONS and nxt != "+":
                 modifiers[nxt] = tok == "com"
 
-    opposite_words = {w for pair in _OPPOSITES for w in pair}
+    facets = odonto.detectar_facetas(tokens, (k for k, v in modifiers.items() if not v))
+    for facet, value in line_facets.items():
+        facets.setdefault(facet, set()).add(value)
+    # Epinefrina, felipressina… = anestésico com vasoconstritor
+    if "vasoconstritor" in facets:
+        modifiers.setdefault("vasoconstritor", True)
+    variants = {t for t in tokens if t in odonto.VARIANTES}
 
-    accessory_of = ""
+    accessory_of = accessory_kind = ""
     if "para" in tokens[1:]:
-        accessory_of = next(
-            (t for t in tokens[tokens.index("para", 1) + 1:] if t not in _STOPWORDS), ""
-        )
+        after = tokens[tokens.index("para", 1) + 1:]
+        accessory_of = next((t for t in after if t not in _STOPWORDS), "")
+        accessory_kind = odonto.detectar_tipo(after)
 
     words: list[str] = []
     numbers: set[str] = set()
-    flags: set[str] = set()
     sizes: set[str] = set()
     skip_next = False
     for i, tok in enumerate(tokens):
@@ -434,6 +451,12 @@ def parse_name(name: str, brand: Optional[str] = None) -> ProductSignature:
             if qty.group(1) != "1":
                 numbers.add(tok)
             continue
+        # Especificações do tipo: calibre de agulha ("30G" não é 30 gramas;
+        # 0,3 mm = 30G), numeração de lima, proporção do vasoconstritor
+        spec = odonto.especificacao_do_tipo(kind, tok)
+        if spec:
+            numbers.add(spec)
+            continue
         measure = _canonical_measure(tok)
         if measure:
             numbers.add(measure)
@@ -441,8 +464,6 @@ def parse_name(name: str, brand: Optional[str] = None) -> ProductSignature:
         # "18L", "3M" etc. caem aqui e viram código (palavra com dígito)
         if len(tok) < 2:
             continue
-        if tok in opposite_words:
-            flags.add(tok)
         if tok not in words:
             words.append(tok)
 
@@ -452,11 +473,14 @@ def parse_name(name: str, brand: Optional[str] = None) -> ProductSignature:
         brand=brand_key,
         brand_keys=brand_keys,
         modifiers=modifiers,
-        flags=flags,
         sizes=sizes,
         is_kit=is_kit,
         is_combo=is_combo,
         accessory_of=accessory_of,
+        accessory_kind=accessory_kind,
+        kind=kind,
+        facets=facets,
+        variants=variants,
     )
 
 
@@ -502,24 +526,38 @@ def _word_eq(a: str, b: str) -> bool:
     return min(len(a), len(b)) >= 5 and SequenceMatcher(None, a, b).ratio() >= 0.88
 
 
+def with_category(sig: ProductSignature, category: str) -> ProductSignature:
+    """
+    Assinatura com o tipo de produto tirado da categoria da loja ("Resinas
+    Compostas" → resina) quando o nome não o indica ("Filtek Z350 XT A2").
+    Acessórios ("… para …") ficam como estão: a categoria costuma ser a do
+    produto principal.
+    """
+    if sig.kind or sig.accessory_of or not category:
+        return sig
+    kind = odonto.detectar_tipo(odonto.aplicar_termos(normalize(category)).split())
+    return replace(sig, kind=kind) if kind else sig
+
+
 def same_kind(ref: ProductSignature, cand: ProductSignature) -> bool:
     """
-    Mesmo tipo de produto: a primeira palavra do nome confere
+    Mesmo tipo de produto: o tipo do léxico odontológico ("Boticão" =
+    "Fórceps") ou, sem ele, a primeira palavra do nome
     ("Fotopolimerizador Radii Cal" × "Fotopolimerizador Radii Xpert"), o que
     descarta acessórios ("Protetor de Luz para Fotopolimerizador Radii").
     """
+    if ref.kind and cand.kind:
+        return ref.kind == cand.kind
     return bool(ref.words and cand.words) and _word_eq(ref.words[0], cand.words[0])
 
 
 def _accessory_for(acc: ProductSignature, prod: ProductSignature) -> bool:
     """``acc`` é um acessório para o tipo de produto de ``prod``."""
-    return bool(
-        acc.accessory_of
-        and acc.words
-        and prod.words
-        and _word_eq(acc.accessory_of, prod.words[0])
-        and not _word_eq(acc.words[0], prod.words[0])
-    )
+    if not (acc.accessory_of and acc.words and prod.words) or same_kind(acc, prod):
+        return False
+    if acc.accessory_kind and prod.kind:
+        return acc.accessory_kind == prod.kind
+    return _word_eq(acc.accessory_of, prod.words[0])
 
 
 def score(ref: ProductSignature, cand: ProductSignature) -> MatchScore:
@@ -551,16 +589,25 @@ def score(ref: ProductSignature, cand: ProductSignature) -> MatchScore:
     if matched == 0:
         return MatchScore(0.0, brand_match, reasons)
 
-    # Descritivos genéricos sem par não contam ("Led", "Bivolt")
-    ref_total = sum(1 for w, ok in zip(ref.words, found) if ok or w not in _WEAK_WORDS)
-    cand_total = sum(1 for w, ok in zip(cand.words, used) if ok or w not in _WEAK_WORDS)
+    # Palavras sem par: descritivos ("Led", "Odontológico") não contam e
+    # atributos ("Látex", "Curta") contam meio ponto (odontologia.peso_palavra)
+    ref_missing = [w for w, ok in zip(ref.words, found) if not ok and odonto.peso_palavra(w)]
+    cand_extra = [w for w, ok in zip(cand.words, used) if not ok and odonto.peso_palavra(w)]
+    ref_total = matched + sum(odonto.peso_palavra(w) for w in ref_missing)
+    cand_total = matched + sum(odonto.peso_palavra(w) for w in cand_extra)
     recall = matched / ref_total
     precision = matched / cand_total
     value = (1 + _BETA_SQ) * precision * recall / (_BETA_SQ * precision + recall)
-    if precision < 1:
-        reasons.append(f"{cand_total - matched} palavra(s) a mais")
-    if recall < 1:
-        reasons.append(f"{ref_total - matched} palavra(s) ausente(s)")
+    if cand_extra:
+        reasons.append(f"{len(cand_extra)} palavra(s) a mais")
+    if ref_missing:
+        reasons.append(f"{len(ref_missing)} palavra(s) ausente(s)")
+
+    # ── Tipo de produto (disco × tira, resina × adesivo) ────────────────
+    if ref.kind and cand.kind and ref.kind != cand.kind:
+        value *= 0.3
+        conflict = True
+        reasons.append(f"tipo diferente ({ref.kind} × {cand.kind})")
 
     # ── Códigos de modelo (z350 × z250, mcx5 × mcxl) ────────────────────
     ref_codes = {w for w in ref.words if any(ch.isdigit() for ch in w)}
@@ -600,6 +647,16 @@ def score(ref: ProductSignature, cand: ProductSignature) -> MatchScore:
         value *= 0.9
         reasons.append("medida/número extra")
 
+    # ── Especificações odontológicas (lima Nº25 × série 15-40, agulha 30G ×
+    # 27G, vasoconstritor 1:50.000 × 1:100.000): diferentes = outro produto
+    for label in odonto.ESPECIFICACOES.values():
+        r_spec = {n for n in ref.numbers if odonto.especificacao(n) == label}
+        c_spec = {n for n in cand.numbers if odonto.especificacao(n) == label}
+        if r_spec and c_spec and not r_spec & c_spec:
+            value *= 0.4
+            conflict = True
+            reasons.append(f"{label} {_fmt_specs(r_spec)} × {_fmt_specs(c_spec)}")
+
     # ── "com X" × "sem X" ───────────────────────────────────────────────
     # Sem modificador, a palavra presente no nome conta como "com":
     # "Luva Látex Pó" × "Luva Látex Sem Pó", "Estéril" × "Não Estéril".
@@ -615,12 +672,21 @@ def score(ref: ProductSignature, cand: ProductSignature) -> MatchScore:
             conflict = True
             reasons.append(f"{'com' if r_has else 'sem'} × {'com' if c_has else 'sem'} {key}")
 
-    # ── Pares opostos (infantil × adulto…) ──────────────────────────────
-    for a, b in _OPPOSITES:
-        if (a in ref.flags and b in cand.flags) or (b in ref.flags and a in cand.flags):
+    # ── Atributos excludentes (látex × nitrilo, lima K × H, FG × CA…) ───
+    for facet in sorted(set(ref.facets) & set(cand.facets)):
+        if not ref.facets[facet] & cand.facets[facet]:
             value *= 0.3
             conflict = True
-            reasons.append(f"{a} × {b}")
+            reasons.append(
+                f"{'/'.join(sorted(ref.facets[facet]))} × {'/'.join(sorted(cand.facets[facet]))}"
+            )
+
+    # ── Versão da linha (Flow, Bulk Fill) de um lado só ─────────────────
+    for variant in sorted(ref.variants ^ cand.variants):
+        value *= 0.5
+        conflict = True
+        side = "no concorrente" if variant in cand.variants else "na Odonto Master"
+        reasons.append(f"versão {variant} só {side}")
 
     # ── Tamanho (P × M) ─────────────────────────────────────────────────
     if ref.sizes and cand.sizes and not ref.sizes & cand.sizes:
@@ -649,7 +715,26 @@ def score(ref: ProductSignature, cand: ProductSignature) -> MatchScore:
         conflict = True
         reasons.append("acessório para o produto" if _accessory_for(cand, ref) else "produto × acessório")
 
+    # ── Variação não confirmada ─────────────────────────────────────────
+    # A Odonto Master informa cor/modelo (A1B), tamanho (PP) ou numeração
+    # (lima Nº25) e o nome do concorrente não traz nenhum (MedSul e Surya
+    # listam configuráveis sem a variação): pode ser o mesmo produto, mas
+    # não dá para dizer "exato".
+    missing_code = bool(ref_codes - cand_codes) and cand_codes <= ref_codes
+    cand_spec_labels = {odonto.especificacao(n) for n in cand.numbers}
+    missing_spec = any(
+        (label := odonto.especificacao(n)) and label not in cand_spec_labels for n in ref.numbers
+    )
+    if (missing_code or missing_spec or (ref.sizes and not cand.sizes)) and value >= EXACT_THRESHOLD:
+        value = EXACT_THRESHOLD - 0.01
+        reasons.append("variação (cor/tamanho/modelo) não informada")
+
     return MatchScore(round(min(value, 1.0), 3), brand_match, reasons, conflict, recall)
+
+
+def _fmt_specs(specs: set[str]) -> str:
+    """{"iso15a40"} → "15-40" (motivos de conflito de especificação)."""
+    return "/".join(sorted(odonto.valor_especificacao(n) for n in specs))
 
 
 def _align_quantities(a: set[str], b: set[str]) -> tuple[set[str], set[str]]:
@@ -929,6 +1014,8 @@ def build_queries(
       5. com a embalagem da descrição (``package``) de um item avulso: termo
          1 + conteúdo ("Adesivo Ortodôntico Transbond XT 4g"), para achar
          a unidade com título diferente ("… Transbond XT Refil")
+      6. termo 1 com a grafia alternativa de ``odontologia.ALIASES_BUSCA``
+         ("Boticão Adulto 18R" → "forceps adulto 18r")
 
     Mantém a grafia original (com acentos) para não atrapalhar a busca das lojas.
     """
@@ -981,6 +1068,10 @@ def build_queries(
             content = next(iter(package.contents))
             if content not in parse_name(q1).numbers:
                 queries.append(f"{q1} {content}")
+        # Grafia alternativa usada por outras lojas ("Boticão" → "Fórceps")
+        alias = odonto.alias_de_busca(normalize(q1))
+        if alias:
+            queries.append(alias)
     elif brand_display:
         queries.append(brand_display)
 
