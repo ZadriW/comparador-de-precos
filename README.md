@@ -61,19 +61,21 @@ Sistema web para comparar preços de produtos odontológicos da **Dental Odonto 
 | Atributos excludentes | infantil × adulto, procedimento × cirúrgica, extra curta × curta × longa, látex × nitrilo, lima **K × H**, broca **FG × CA × PM**, diamantada × carbide, auto × termo × fotopolimerizável, adição × condensação, leve × regular × pesada, lidocaína × articaína, epinefrina × felipressina, seda × nylon, carbamida × hidrogênio. Sem o atributo de um lado, a palavra conta meio ponto |
 | Versões da linha | "Z350 XT" × "Z350 XT **Flow**", "Opus" × "Opus **Bulk Fill**" → conflito |
 | Regras por tipo | agulha: 30G = 0,3 mm (não 30 gramas), 30G × 27G é conflito; lima: 1ª série = Nº 15–40, e Nº25 × série 15–40 é conflito; anestésico: 1:100.000 = 1:100 (abreviação de algumas lojas), 1:50.000 × 1:100.000 é conflito, e com epinefrina = com vasoconstritor; sutura: 4-0 × 5-0 |
-| Variação não confirmada | a Odonto Master informa cor/modelo (A1B), tamanho (PP) ou numeração (lima Nº25) e o concorrente não traz nenhum → no máximo "provável" |
+| Variação não confirmada | a Odonto Master informa cor/modelo (A1B), tamanho (PP), numeração (lima Nº25) ou medida (cone 35.05) e o concorrente não traz nenhum → no máximo "provável" |
 | Linha → marca | "Filtek Z350" sem marca → Solventum; "Valo" → Ultradent; "Septanest" → Septodont (articaína) |
 | "não X" / sem modificador | Estéril × **Não** Estéril; "Luva Látex Pó" × "Luva Látex **Sem** Pó" |
 | Sinônimos | c/ = com, s/ = sem, "powder free" = sem pó, talco = pó, nitrílica = nitrilo; no nome do produto, cordless/wireless = sem fio e cores em inglês = português, sem gênero (Black = Preto = Preta), e o vocabulário odontológico (ponta diamantada = broca diamantada, K-File = Lima K, dique = lençol de borracha, bracket = braquete, PVS = silicone de adição, putty = pesada, adrenalina = epinefrina, carpule = tubete…) |
 | Descritivos genéricos | "Led", "Bivolt", "Odontológico", "Descartável", "Composta", "Gengival"… sem par do outro lado não contam como palavra ausente/extra |
 | Erro de digitação | letra dobrada ("Radii-Call" = "Radii Cal"); palavras de 5+ letras quase iguais |
 | Acessório **para** o produto | "Baterias **para** Fotopolimerizador Valo" × "Fotopolimerizador Valo" → conflito |
-| Quantidades e unidades | "c/ 100" = "Cx 100" = "100 un" = "100 tubetes"; 1 L = 1000 ml; 1 kg = 1000 g; Nº05 = Nº 5; 1:100.000 = 1:100000; "0,3x21mm" = "0,3 x 21 mm" |
+| Quantidades e unidades | quantidade é comparada à parte das medidas ("C/6 Unidades" não é medida diferente de "Nº25 25mm"; c/ 6 × c/ 3 é conflito); "c/ 100" = "Cx 100" = "100 un" = "100 tubetes"; 1 L = 1000 ml; 1 kg = 1000 g; Nº05 = Nº 5; 1:100.000 = 1:100000; "0,3x21mm" = "0,3 x 21 mm" |
 | Códigos com letra | 18**L** × 18**R** (fórceps) e "3M" não são lidos como litros/metros |
 | Tamanho | Luva **G** × **M**; "Grande" = G, "Extra Pequeno" = PP |
 | EAN | igual → exato; diferente → no máximo provável |
 | Embalagem pela descrição | "Kit com 2 Seringas… + 1 Primer" × "Embalagem com 1 seringa de 4g"; 30 × 60 unidades; 2,5 g × 5 g. Itens listados com "+", ";", vírgula ou "Acompanha" ("1 unidade. Acompanha 4 baterias, 1 fonte") são kit. Acessórios ("+ 1 ponteira", "+ mandril") não tornam o item kit |
-| Marca (API da loja e sufixo " - Marca"), com aliases | 3M = Solventum, Millennium = Golgran |
+| Marca (API da loja e sufixo " - Marca"), com aliases | 3M = Solventum, Millennium = Golgran; a marca da Odonto Master citada no nome do concorrente também vale ("Limas V-File **TDK** - Eurodonto", vendida por distribuidora) |
+| Nome × descrição | a quantidade do nome ("Lima V-File **(C/6 Unidades)**", descrição só comercial) vale como embalagem e é conferida com a descrição do outro lado ("Embalagem com 6 unidades"); atributos citados na descrição completa da loja ou nas especificações da Odonto Master ("Com núcleo em **NiTi**") confirmam o que falta no nome, desde que a descrição cite a mesma palavra e nenhuma outra do mesmo atributo. A descrição só confirma: trechos negados ("livre de látex") e atributos divergentes não contam, e conflito só vem do nome |
+| Linhas com letra solta | "V-File" = "V FILE" (a letra não é descartada); V-File × V+File × W-File × X-File são produtos diferentes (todo "letra + File" é um sistema de lima); lima rotatória × reciprocante é conflito; "+" colado a uma letra ("V+File", "C+") não é combo; "R25" de lima reciprocante = Nº25 |
 
 Aliases de marca e sinônimos gerais ficam em `matching.py` (`BRAND_ALIASES`, `_SYNONYMS`, `_NAME_SYNONYMS`),
 assim como as unidades e acessórios de embalagem (`_CONTAINER_UNITS`, `_ITEM_UNITS`, `_UNIT_ALIASES`, `_ACCESSORIES`).

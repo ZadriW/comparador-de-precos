@@ -17,10 +17,16 @@ from matching import (  # noqa: E402
     PROBABLE_THRESHOLD,
     build_queries,
     normalize,
+    package_with_name,
     parse_name,
+    parse_package,
     same_kind,
     score,
+    score_package,
+    share_quantities,
     with_category,
+    with_description,
+    with_package,
 )
 
 
@@ -187,6 +193,123 @@ class DentalQueryTests(unittest.TestCase):
             build_queries("Sonda Exploradora - ICE", "ICE"),
             ["Sonda Exploradora", "Sonda Exploradora ICE"],
         )
+
+
+class NameDescriptionTests(unittest.TestCase):
+    """
+    Caso SKU 140915 (Lima Reciprocante V FILE Niti - TDK, embalagem com 6):
+    a Paiva vende a "Lima Reciprocante V-File (C/6 Unidades) - Tdk", com a
+    quantidade no nome e o "NiTi" só na descrição.
+    """
+
+    OM_NAME = "Lima Reciprocante V FILE Niti 25/ 025MM - TDK"
+    OM_PKG = "Embalagem com 6 unidades."
+    OM_DETAILS = "Marca: TDK. Modelo: V-File. Material: Níquel-Titânio (NiTi). Uso: Mecanizado."
+
+    def _score(self, nome: str, marca: str = "", descricao: str = ""):
+        ref_name = parse_name(self.OM_NAME, "TDK")
+        ref_pkg = package_with_name(ref_name, parse_package(self.OM_PKG))
+        ref = with_description(with_package(ref_name, ref_pkg), self.OM_DETAILS)
+        name_sig = with_description(parse_name(nome, marca or None), descricao)
+        cand_pkg = package_with_name(name_sig, parse_package(descricao))
+        cand = with_package(name_sig, cand_pkg, ref.is_kit)
+        ref, cand = share_quantities(ref, ref_pkg, cand, cand_pkg)
+        ms = score(ref, cand)
+        factor, reasons, _ = score_package(ref_pkg, cand_pkg, ref.is_kit, cand.is_kit)
+        return round(ms.value * factor, 3), ms.reasons + reasons, ms
+
+    def test_paiva_vfile_6(self):
+        value, reasons, ms = self._score(
+            "Lima Reciprocante V-File (C/6 Unidades) - Tdk", "TDK",
+            "A Lima Reciprocante V-FILE da TDK É utilizada em sistemas de movimento "
+            "reciprocante.CaracterísticasLimas estéreis;Flexíveis;Com núcleo em NiTi;",
+        )
+        self.assertGreaterEqual(value, PROBABLE_THRESHOLD, reasons)
+        self.assertFalse(ms.conflict, reasons)
+        self.assertIn("niti confirmado(s) pela descrição", reasons)
+        self.assertIn("mesma embalagem", reasons)
+
+    def test_other_files_are_not_vfile_6(self):
+        for nome in (
+            "Lima Reciprocante V-File (C/3 Unidades) - TDK",
+            "Lima Reciprocante W-File (C/3 Unidades) - TDK",
+            "Lima Reciprocante V+File (C/6 Unidades) - TDK",
+            "Lima Reciprocante W+ File Sortida 25mm - AllPrime Select",
+        ):
+            value, reasons, _ = self._score(nome)
+            self.assertLess(value, PROBABLE_THRESHOLD, (nome, reasons))
+
+    def test_distributor_brand(self):
+        # Surya: TDK no nome, Eurodonto (distribuidora) como marca
+        value, reasons, ms = self._score("Limas Reciprocantes V-File TDK - Eurodonto", "Eurodonto")
+        self.assertTrue(ms.brand_match, reasons)
+        self.assertGreaterEqual(value, PROBABLE_THRESHOLD, reasons)
+        # MedSul: quantidade na descrição, tamanho no nome
+        value, reasons, ms = self._score(
+            "Lima Reciprocante 25mm V-File - Eurodonto", descricao="Embalagem com 6 unidades."
+        )
+        self.assertTrue(ms.brand_match, reasons)
+
+    def test_letter_lines(self):
+        self.assertIn("vfile", parse_name("Lima Reciprocante V FILE Niti").words)
+        self.assertIn("vfile", parse_name("Lima Reciprocante V-File").words)
+        self.assertIn("vplusfile", parse_name("Lima Reciprocante V+File").words)
+        self.assertIn("wplusfile", parse_name("Lima Reciprocante W+ File").words)
+        # "+" colado à letra não é combo; "Resina + Discos" continua sendo
+        self.assertFalse(parse_name("Lima Reciprocante V+File").is_combo)
+        self.assertTrue(parse_name("Resina Z350 + Discos").is_combo)
+        self.assertEqual(
+            build_queries("Lima Reciprocante V FILE Niti - TDK", "TDK")[0],
+            "Lima Reciprocante V-FILE Niti",
+        )
+        # R25 de lima reciprocante = Nº25
+        self.assertIn("iso25", parse_name("Lima Reciprocante V-FILE Blister c/ 6 R25 25MM").numbers)
+
+    def test_quantity_is_not_a_measure(self):
+        r = _score("Lima Reciprocante V-File Nº25 25mm", "Lima Reciprocante V-File c/ 6 unidades")
+        self.assertNotIn("medidas/números diferentes", r.reasons)
+        self.assertIn("quantidade 3 un. × 6 un.",
+                      _score("Luva c/ 6 unidades", "Luva c/ 3 unidades").reasons)
+
+    def test_description_only_confirms(self):
+        # Atributos negados ou divergentes na descrição não confirmam
+        self.assertEqual(
+            with_description(parse_name("Luva Cirúrgica"), "Luva livre de látex, de nitrilo").described,
+            {"material da luva": {"nitrilo"}},
+        )
+        cand = with_description(parse_name("Luva Cirúrgica"), "Disponível em látex e nitrilo")
+        self.assertNotIn("latex confirmado(s) pela descrição",
+                         score(parse_name("Luva Cirúrgica Látex"), cand).reasons)
+        # A descrição não cria conflito: só o nome
+        cand = with_description(parse_name("Luva Cirúrgica"), "Luva de nitrilo")
+        self.assertFalse(score(parse_name("Luva Cirúrgica Látex"), cand).conflict)
+
+    def test_unlisted_letter_file_and_kinematics(self):
+        # Surya: "X-File" (rotatória) não é a V+File (reciprocante)
+        r = _score("Lima Reciprocante V+File 25 25mm - TDK", "Limas Rotatorias X-File TDK - Eurodonto")
+        self.assertTrue(r.conflict, r.reasons)
+        self.assertLess(r.value, PROBABLE_THRESHOLD, r.reasons)
+        self.assertIn("reciprocante × rotatoria", r.reasons)
+
+    def test_description_confirms_the_same_word(self):
+        # Descrição com "Flexofile" não confirma uma Lima K-File
+        ref = parse_name("Lima Manual K Nº25 21mm - Maillefer")
+        cand = with_description(
+            parse_name("Lima 1ª Série Nº 25 21mm - Dentsply"), "Lima K-Flexofile de aço inoxidável"
+        )
+        self.assertFalse(any("confirmado" in r and "kfile" in r for r in score(ref, cand).reasons))
+
+    def test_missing_measure_is_not_exact(self):
+        r = _score("Cone de Guta Percha Bassi 35.05 - EASY", "Cone de Guta Percha Bassi com 60 unidades - Easy")
+        self.assertLess(r.value, EXACT_THRESHOLD, r.reasons)
+
+    def test_package_from_name(self):
+        sig = parse_name("Lima Reciprocante V-File (C/6 Unidades)")
+        pkg = package_with_name(sig, None)
+        self.assertEqual((pkg.count, pkg.unit, pkg.is_kit), (6, "unidade", False))
+        # Descrição com embalagem prevalece
+        pkg = package_with_name(sig, parse_package("Embalagem com 1 blister."))
+        self.assertNotEqual(pkg.count, 6)
 
 
 class KindFromCategoryTests(unittest.TestCase):

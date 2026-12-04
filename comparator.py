@@ -51,13 +51,16 @@ from matching import (
     ProductSignature,
     build_queries,
     normalize_gtin,
+    package_with_name,
     parse_name,
     parse_package,
     price_distance,
     same_kind,
     score,
     score_package,
+    share_quantities,
     with_category,
+    with_description,
     with_package,
 )
 from scrapers.base import ScraperError
@@ -400,8 +403,12 @@ def _product_key(prod: DentalCremerProduct) -> str:
 
 
 def _name_signature(prod: DentalCremerProduct) -> ProductSignature:
-    """Assinatura do nome, com o tipo pela categoria da loja se o nome não o tiver."""
-    return with_category(parse_name(prod.nome, prod.marca or None), prod.categoria)
+    """
+    Assinatura do nome, com o tipo pela categoria da loja se o nome não o
+    tiver e os atributos citados na descrição ("Com núcleo em NiTi").
+    """
+    sig = with_category(parse_name(prod.nome, prod.marca or None), prod.categoria)
+    return with_description(sig, prod.detalhes or prod.descricao)
 
 
 def _score_product(
@@ -418,15 +425,21 @@ def _score_product(
     seringa avulsa do Transbond XT têm o mesmo nome): a descrição corrige a
     nota. EAN idêntico é o mesmo produto, seja qual for o nome; EAN
     diferente indica outra variante/embalagem e limita a nota a "provável".
+
+    Nome e descrição se completam: a quantidade do nome ("C/6 Unidades")
+    vale como embalagem quando a descrição é só comercial, e a embalagem da
+    descrição ("Embalagem com 6 unidades") confere a quantidade do nome do
+    outro lado.
     """
     name_sig = _name_signature(prod)
-    cand_pkg = parse_package(prod.descricao)
+    cand_pkg = package_with_name(name_sig, parse_package(prod.descricao))
     cand_sig = with_package(name_sig, cand_pkg, ref_sig.is_kit)
     if ref_pkg and ref_pkg.is_kit and cand_sig.is_kit and cand_sig.is_combo != ref_sig.is_combo:
         # A Odonto Master vende o kit ("Embalagem com 1 kit"): o "+" do
         # nome ("Kit Endofill Pó + Líquido") lista o conteúdo, não um brinde
         cand_sig = replace(cand_sig, is_combo=ref_sig.is_combo)
-    ms = score(ref_sig, cand_sig)
+    ref_cmp, cand_sig = share_quantities(ref_sig, ref_pkg, cand_sig, cand_pkg)
+    ms = score(ref_cmp, cand_sig)
     if cand_sig.is_kit != name_sig.is_kit and ref_sig.is_kit != cand_sig.is_kit:
         ms.reasons = [
             r + " (descrição)" if r == "kit × unidade" else r for r in ms.reasons
@@ -594,15 +607,14 @@ class PriceComparator:
         # ── Etapa 2: Busca paralela nas lojas concorrentes ──────────────
         # Termos sem a variação (as lojas nem sempre a indexam); a nota usa
         # o nome com a variação ("Sonda Exploradora Nº47 - ICE").
-        ref_pkg = parse_package(om_product.package_text)
+        ref_name_sig = parse_name(om_product.match_name, om_product.brand or None)
+        ref_pkg = package_with_name(ref_name_sig, parse_package(om_product.package_text))
         queries = build_queries(
             om_product.name, om_product.brand or None, package=ref_pkg
         )
         # "Embalagem com 1 kit" faz o produto contar como kit mesmo sem
         # "Kit" no nome
-        ref_sig = with_package(
-            parse_name(om_product.match_name, om_product.brand or None), ref_pkg
-        )
+        ref_sig = with_description(with_package(ref_name_sig, ref_pkg), om_product.details)
         ref_ean = normalize_gtin(om_product.ean)
         logger.info(
             "Termos de busca: %s | variação: %s | EAN: %s | embalagem: %s",

@@ -22,7 +22,7 @@ import requests
 
 from matching import append_variation, normalize, package_excerpt
 
-from .base import html_to_text, retrying_session
+from .base import detail_text, html_to_text, retrying_session
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +66,9 @@ class DentalCremerProduct:
     ean: str = ""  # código de barras (quando a loja informa)
     variacao: str = ""  # tamanho, numeração, cor… já incluída em ``nome``
     descricao: str = ""  # o que vem na embalagem ("Embalagem com 1 seringa de 4g.")
+    # Descrição completa (texto, até 2.000 caracteres): confirma atributos que
+    # faltam no nome ("Com núcleo em NiTi"). Não vai para o JSON/tela.
+    detalhes: str = field(default="", repr=False)
 
     @property
     def preco_exibido(self) -> float:
@@ -464,6 +467,7 @@ class SmartHintScraper:
             categoria=categoria,
             fonte=self.fonte,
             descricao=package_excerpt(html_to_text(item.get("Description"))),
+            detalhes=detail_text(item.get("Description")),
         )
 
 

@@ -62,7 +62,8 @@ TERMOS: dict[str, tuple[str, ...]] = {
     "1 serie": ("primeira serie",),
     "2 serie": ("segunda serie",),
     "3 serie": ("terceira serie",),
-    "mecanizada": ("rotatoria", "rotatorio", "mecanizado", "mecanizada"),
+    "mecanizada": ("mecanizado", "mecanizada"),
+    "rotatoria": ("rotatoria", "rotatorio"),
     # Dentística e materiais
     "resina": ("resina composta", "composito"),
     "fotopolimerizavel": (
@@ -300,7 +301,20 @@ FACETAS: dict[str, dict[str, tuple[str, ...]]] = {
     # Flexofile é uma lima tipo K
     "tipo de lima": {"kfile": ("kfile", "flexofile"), "hedstroem": ("hedstroem",)},
     "liga": {"niti": ("niti",), "aco": ("aco",)},
-    "acionamento": {"manual": ("manual",), "mecanizada": ("mecanizada", "reciprocante")},
+    # Sistemas de limas mecanizadas. Todo "letra + File" (V-File, V+File,
+    # W-File, X-File…) também entra aqui, mesmo sem estar listado
+    "sistema de lima": {
+        "reciproc": ("reciproc",),
+        "waveone": ("waveone",),
+        "protaper": ("protaper",),
+        "hyflex": ("hyflex",),
+    },
+    "acionamento": {
+        "manual": ("manual",),
+        "mecanizada": ("mecanizada", "rotatoria", "reciprocante"),
+    },
+    # Lima rotatória × reciprocante (uma palavra pode indicar mais de um atributo)
+    "cinematica": {"rotatoria": ("rotatoria",), "reciprocante": ("reciprocante",)},
     "silicone": {"adicao": ("adicao",), "condensacao": ("condensacao",)},
     # "Regular" fica de fora: em clareadores é o sabor (Opalescence PF Regular)
     "consistencia": {"pesada": ("pesada",), "leve": ("leve",)},
@@ -366,6 +380,7 @@ _linhas("dentsply sirona", (
     "tph", "prime bond", "ceram x", "sdr", "jeltrate",
 ))
 _linhas("vdw", ("reciproc",))
+_linhas("tdk", ("vfile", "vplusfile", "wfile"))
 _linhas("ivoclar", ("tetric", "variolink", "ips", "e max", "emax"))
 _linhas("kulzer", ("charisma", "venus", "gluma", "optosil", "xantopren"))
 _linhas("sdi", ("riva", "radii", "pola", "polanight", "poladay"))
@@ -433,13 +448,24 @@ for _tipo, _phrases in TIPOS.items():
     for _p in _phrases:
         _TYPE_BY_PHRASE[_p] = _tipo
 
-_FACET_BY_PHRASE: dict[str, tuple[str, str]] = {}
+_FACET_BY_PHRASE: dict[str, list[tuple[str, str]]] = {}
 for _facet, _values in FACETAS.items():
     for _value, _phrases in _values.items():
         for _p in _phrases:
-            _FACET_BY_PHRASE[_p] = (_facet, _value)
+            _FACET_BY_PHRASE.setdefault(_p, []).append((_facet, _value))
 
 FACET_WORDS = frozenset(p for p in _FACET_BY_PHRASE if " " not in p)
+
+# Sistemas de lima "letra + File" ("vfile", "vplusfile", "xfile"); K e H são
+# tipos de lima (FACETAS["tipo de lima"])
+_LETTER_FILE_RE = re.compile(r"^[a-gi-jl-z](?:plus)?file$")
+
+
+def _facet_hits(gram: str) -> list[tuple[str, str]]:
+    hits = _FACET_BY_PHRASE.get(gram, [])
+    if _LETTER_FILE_RE.match(gram):
+        hits = hits + [("sistema de lima", gram)]
+    return hits
 
 _LINES_RE = _alternation(LINHAS)
 _SEARCH_ALIASES = tuple((re.compile(_phrase_regex(a)), b) for a, b in ALIASES_BUSCA)
@@ -494,10 +520,18 @@ def detectar_tipo(tokens: list[str], max_words: int = 3) -> str:
     for pos, gram in _grams(sig):
         if pos >= max_words:
             break
-        tipo = _TYPE_BY_PHRASE.get(gram)
+        # Plural: "Limas Reciprocantes", "Brocas"
+        tipo = _TYPE_BY_PHRASE.get(gram) or _TYPE_BY_PHRASE.get(_singular(gram))
         if tipo:
             return tipo
     return ""
+
+
+def _singular(phrase: str) -> str:
+    return " ".join(
+        w[:-2] if w.endswith("oes") else w[:-1] if w.endswith("s") and len(w) > 3 else w
+        for w in phrase.split()
+    )
 
 
 def detectar_facetas(
@@ -507,10 +541,34 @@ def detectar_facetas(
     negadas = set(negadas)
     facets: dict[str, set[str]] = {}
     for _, gram in _grams(tokens):
-        hit = _FACET_BY_PHRASE.get(gram)
-        if hit and gram not in negadas:
-            facets.setdefault(hit[0], set()).add(hit[1])
+        if gram in negadas:
+            continue
+        for facet, value in _facet_hits(gram):
+            facets.setdefault(facet, set()).add(value)
     return facets
+
+
+def facetas_da_palavra(word: str) -> list[tuple[str, str]]:
+    """(faceta, valor) de uma palavra de atributo ("niti" → [("liga", "niti")])."""
+    return _facet_hits(word)
+
+
+_NEGATION_RE = re.compile(r"\b(?:sem|nao|livre de|isento de|isenta de)\s+\w+")
+
+
+def palavras_de_atributo(text: str) -> dict[str, set[str]]:
+    """
+    Palavras de atributo citadas num texto já normalizado (descrição da
+    loja), por faceta e depois dos sinônimos: "Com núcleo em NiTi" →
+    {"liga": {"niti"}}. Trechos negados ("livre de látex", "sem pó") são
+    descartados.
+    """
+    text = _NEGATION_RE.sub(" ", aplicar_termos(text))
+    found: dict[str, set[str]] = {}
+    for _, gram in _grams(text.split()):
+        for facet, _value in _facet_hits(gram):
+            found.setdefault(facet, set()).add(gram)
+    return found
 
 
 def detectar_linhas(text: str) -> tuple[set[str], dict[str, str]]:
@@ -539,7 +597,7 @@ def peso_palavra(word: str) -> float:
     """
     if word in PALAVRAS_FRACAS:
         return 0.0
-    if word in FACET_WORDS:
+    if word in FACET_WORDS or _LETTER_FILE_RE.match(word):
         return 0.5
     return 1.0
 
@@ -600,6 +658,8 @@ def aplicar_contexto(tipo: str, text: str) -> str:
     if tipo == "lima":
         # "1ª Série" = Nº 15 a 40; "Nº 15-40"; "Nº25"; "Lima Manual K" = K-File
         text = re.sub(r"\b([123]) serie\b", lambda m: f"{_SERIES[m.group(1)]} serie", text)
+        # Tamanho de lima reciprocante: "R25" = Nº25
+        text = re.sub(r"\br(\d{2,3})\b", r"\1", text)
         text = re.sub(r"(?<![.\d])\b(\d{1,3}) (?:a )?(\d{2,3})\b(?!\.\d)", _iso_range, text)
         text = re.sub(r"(?<![.\d])\b(\d{1,3})\b(?!\.\d)", _iso_size, text)
         text = re.sub(r"\bk\b", "kfile", text)

@@ -131,6 +131,7 @@ def _build_product(
         categoria="",
         fonte="Dental MedSul",
         descricao=package_excerpt(resumo),
+        detalhes=resumo[:2000],
     )
 
 

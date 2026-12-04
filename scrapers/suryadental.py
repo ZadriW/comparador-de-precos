@@ -34,7 +34,7 @@ except ImportError:
 
 from matching import append_variation, package_excerpt
 
-from .base import ScraperError, call_with_retries, html_to_text
+from .base import ScraperError, call_with_retries, detail_text, html_to_text
 from .dentalcremer import DentalCremerProduct
 
 logger = logging.getLogger(__name__)
@@ -299,9 +299,9 @@ class SuryaDentalScraper:
         marca = _extract_brand(nome)
         categoria = _pick_category(raw.get("categories") or [], marca)
         imagem_pai = (raw.get("small_image") or {}).get("url", "")
-        descricao = package_excerpt(
-            html_to_text((raw.get("short_description") or {}).get("html"))
-        )
+        short_html = (raw.get("short_description") or {}).get("html")
+        descricao = package_excerpt(html_to_text(short_html))
+        detalhes = detail_text(short_html)
 
         variants = raw.get("variants") or []
         if raw.get("__typename") == "ConfigurableProduct" and variants:
@@ -323,6 +323,7 @@ class SuryaDentalScraper:
                     imagem_fallback=imagem_pai,
                     variacao=" / ".join(labels),
                     descricao=descricao,
+                    detalhes=detalhes,
                 )
                 if prod:
                     produtos.append(prod)
@@ -336,6 +337,7 @@ class SuryaDentalScraper:
             categoria=categoria,
             imagem_fallback=imagem_pai,
             descricao=descricao,
+            detalhes=detalhes,
         )
         return [prod] if prod else []
 
@@ -361,6 +363,7 @@ class SuryaDentalScraper:
         imagem_fallback: str,
         variacao: str = "",
         descricao: str = "",
+        detalhes: str = "",
     ) -> Optional[DentalCremerProduct]:
         prices = _extract_prices(raw)
         if prices is None:
@@ -388,6 +391,7 @@ class SuryaDentalScraper:
             fonte="Surya Dental",
             variacao=variacao,
             descricao=descricao,
+            detalhes=detalhes,
         )
 
 

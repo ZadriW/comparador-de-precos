@@ -26,6 +26,11 @@ def html_to_text(raw: object) -> str:
     return re.sub(r"\s+", " ", html.unescape(text)).strip()
 
 
+def detail_text(raw: object, max_len: int = 2000) -> str:
+    """Descrição completa em texto (até ``max_len`` caracteres), para cruzar com o nome."""
+    return html_to_text(raw)[:max_len]
+
+
 def parse_brl(price_str: str) -> float:
     """Converte um preço em reais ('R$1.234,50', '14,90') para float; 0.0 se inválido."""
     cleaned = re.sub(r"[R$\s]", "", price_str or "")

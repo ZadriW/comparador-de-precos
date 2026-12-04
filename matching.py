@@ -182,6 +182,7 @@ def normalize(text: str) -> str:
     - "c/ 100", "100un", "1 UN", "Cx 100", "50 tubetes" → "q100" / "q1" / "q50"
     - "c/ pó" → "com po", "s/ pó" e "powder free" → "sem po", "talco" → "po",
       "nitrílica" → "nitrilo"
+    - "V-File" / "V FILE" → "vfile"; "V+File" → "vplusfile"; "C+" → "cplus"
     - "+" vira token próprio; demais símbolos viram espaço
     """
     t = (text or "").translate(_DASHES).lower()
@@ -199,9 +200,15 @@ def normalize(text: str) -> str:
     t = re.sub(r"\bc\s*/\s*(\d+)", r" q\1 ", t)
     t = _PACK_QTY_RE.sub(r"\1 q\2", t)
     t = re.sub(r"(\d(?:\.\d+)?)\s+(ml|mg|g|kg|l|mm|cm|m)\b", r"\1\2", t)
+    # "+" colado a uma letra solta é parte do nome, não combo: "V+File",
+    # "W+ File" → "vplus…", "C+" → "cplus"
+    t = re.sub(r"\b([a-z])\+(?=\s*files?\b|\s|$)", r"\1plus", t)
     t = t.replace("+", " + ")
     t = re.sub(r"[^a-z0-9.+]+", " ", t)
     t = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", t)
+    # Linha com letra solta + "File": "V-File" = "V FILE" = "vfile" (a letra
+    # sozinha seria descartada e V-File, W-File e K-File ficariam iguais)
+    t = re.sub(r"\b([a-z](?:plus)?) ?(files?)\b", r"\1file", t)
     return re.sub(r"\s+", " ", t).strip()
 
 
@@ -357,6 +364,10 @@ class ProductSignature:
     facets: dict[str, set[str]] = field(default_factory=dict)
     # Versões da linha presentes no nome ({"flow"})
     variants: set[str] = field(default_factory=set)
+    # Palavras de atributo citadas na descrição, por faceta ({"liga":
+    # {"niti"}} para "Com núcleo em NiTi"): só confirmam palavras que faltam
+    # no nome, nunca criam conflito
+    described: dict[str, set[str]] = field(default_factory=dict)
 
 
 def parse_name(name: str, brand: Optional[str] = None) -> ProductSignature:
@@ -526,6 +537,28 @@ def _word_eq(a: str, b: str) -> bool:
     return min(len(a), len(b)) >= 5 and SequenceMatcher(None, a, b).ratio() >= 0.88
 
 
+def with_description(sig: ProductSignature, text: str) -> ProductSignature:
+    """
+    Assinatura com os atributos citados na descrição ("A Lima V-File… Com
+    núcleo em NiTi" → liga: niti). Servem para confirmar um atributo do outro
+    produto que o nome não traz.
+    """
+    if not text:
+        return sig
+    described = odonto.palavras_de_atributo(normalize(text))
+    return replace(sig, described=described) if described else sig
+
+
+def _described(sig: ProductSignature, word: str) -> bool:
+    """
+    A descrição de ``sig`` cita esta palavra de atributo e nenhuma outra do
+    mesmo atributo ("NiTi" sem "aço"; "Flexofile" não confirma "K-File").
+    """
+    return any(
+        sig.described.get(facet) == {word} for facet, _ in odonto.facetas_da_palavra(word)
+    )
+
+
 def with_category(sig: ProductSignature, category: str) -> ProductSignature:
     """
     Assinatura com o tipo de produto tirado da categoria da loja ("Resinas
@@ -569,12 +602,21 @@ def score(ref: ProductSignature, cand: ProductSignature) -> MatchScore:
 
     brand_match: Optional[bool] = None
     if ref.brand_keys and cand.brand_keys:
-        brand_match = bool(ref.brand_keys & cand.brand_keys)
+        # A marca citada no nome também vale: distribuidoras vendem o produto
+        # do fabricante com a própria marca ("Limas V-File TDK - Eurodonto")
+        brand_match = bool(
+            ref.brand_keys & cand.brand_keys
+            or ref.brand_keys & set(cand.words)
+            or cand.brand_keys & set(ref.words)
+        )
         if not brand_match:
             reasons.append("marca diferente")
 
     if not ref.words or not cand.words:
         return MatchScore(0.0, brand_match, reasons)
+
+    # A marca da Odonto Master no nome do concorrente não é palavra a mais
+    brand_in_name = ref.brand_keys | cand.brand_keys
 
     # ── Palavras: F-score com peso maior no recall ──────────────────────
     used = [False] * len(cand.words)
@@ -591,17 +633,32 @@ def score(ref: ProductSignature, cand: ProductSignature) -> MatchScore:
 
     # Palavras sem par: descritivos ("Led", "Odontológico") não contam e
     # atributos ("Látex", "Curta") contam meio ponto (odontologia.peso_palavra)
-    ref_missing = [w for w, ok in zip(ref.words, found) if not ok and odonto.peso_palavra(w)]
-    cand_extra = [w for w, ok in zip(cand.words, used) if not ok and odonto.peso_palavra(w)]
-    ref_total = matched + sum(odonto.peso_palavra(w) for w in ref_missing)
-    cand_total = matched + sum(odonto.peso_palavra(w) for w in cand_extra)
-    recall = matched / ref_total
-    precision = matched / cand_total
+    ref_missing = [
+        w for w, ok in zip(ref.words, found)
+        if not ok and odonto.peso_palavra(w) and w not in brand_in_name
+    ]
+    cand_extra = [
+        w for w, ok in zip(cand.words, used)
+        if not ok and odonto.peso_palavra(w) and w not in brand_in_name
+    ]
+    # Atributo que falta no nome, mas a descrição do outro lado confirma
+    # ("Lima V-File Niti" × "Lima V-File (C/6)", descrição "núcleo em NiTi")
+    confirmed = [w for w in ref_missing if _described(cand, w)]
+    confirmed += [w for w in cand_extra if _described(ref, w)]
+    ref_missing = [w for w in ref_missing if w not in confirmed]
+    cand_extra = [w for w in cand_extra if w not in confirmed]
+    hits = matched + len(confirmed)
+    ref_total = hits + sum(odonto.peso_palavra(w) for w in ref_missing)
+    cand_total = hits + sum(odonto.peso_palavra(w) for w in cand_extra)
+    recall = hits / ref_total
+    precision = hits / cand_total
     value = (1 + _BETA_SQ) * precision * recall / (_BETA_SQ * precision + recall)
     if cand_extra:
         reasons.append(f"{len(cand_extra)} palavra(s) a mais")
     if ref_missing:
         reasons.append(f"{len(ref_missing)} palavra(s) ausente(s)")
+    if confirmed:
+        reasons.append(f"{', '.join(sorted(set(confirmed)))} confirmado(s) pela descrição")
 
     # ── Tipo de produto (disco × tira, resina × adesivo) ────────────────
     if ref.kind and cand.kind and ref.kind != cand.kind:
@@ -617,8 +674,14 @@ def score(ref: ProductSignature, cand: ProductSignature) -> MatchScore:
         conflict = True
         reasons.append("código/modelo diferente")
 
-    # ── Números, medidas e quantidades ──────────────────────────────────
+    # ── Números e medidas ───────────────────────────────────────────────
+    # Quantidades (c/ 6, Cx 100) ficam à parte: "C/6 Unidades" não é uma
+    # medida diferente de "Nº25 25mm"
     ref_numbers, cand_numbers = _align_quantities(ref.numbers, cand.numbers)
+    ref_qty = {n for n in ref_numbers if _QTY_RE.match(n)}
+    cand_qty = {n for n in cand_numbers if _QTY_RE.match(n)}
+    ref_numbers -= ref_qty
+    cand_numbers -= cand_qty
     if ref_numbers and cand_numbers:
         if ref_numbers != cand_numbers:
             if ref_numbers < cand_numbers:
@@ -646,6 +709,17 @@ def score(ref: ProductSignature, cand: ProductSignature) -> MatchScore:
     elif cand_numbers:
         value *= 0.9
         reasons.append("medida/número extra")
+
+    # ── Quantidade (c/ 6 × c/ 3) ────────────────────────────────────────
+    if ref_qty and cand_qty:
+        if not ref_qty & cand_qty:
+            value *= 0.4
+            conflict = True
+            reasons.append(f"quantidade {_fmt_qty(cand_qty)} × {_fmt_qty(ref_qty)}")
+    elif ref_qty or cand_qty:
+        value *= 0.9
+        side = "na Odonto Master" if ref_qty else "no concorrente"
+        reasons.append(f"quantidade só {side}")
 
     # ── Especificações odontológicas (lima Nº25 × série 15-40, agulha 30G ×
     # 27G, vasoconstritor 1:50.000 × 1:100.000): diferentes = outro produto
@@ -716,8 +790,8 @@ def score(ref: ProductSignature, cand: ProductSignature) -> MatchScore:
         reasons.append("acessório para o produto" if _accessory_for(cand, ref) else "produto × acessório")
 
     # ── Variação não confirmada ─────────────────────────────────────────
-    # A Odonto Master informa cor/modelo (A1B), tamanho (PP) ou numeração
-    # (lima Nº25) e o nome do concorrente não traz nenhum (MedSul e Surya
+    # A Odonto Master informa cor/modelo (A1B), tamanho (PP), numeração
+    # (lima Nº25) ou medida (cone 35.05) e o nome do concorrente não traz nenhum (MedSul e Surya
     # listam configuráveis sem a variação): pode ser o mesmo produto, mas
     # não dá para dizer "exato".
     missing_code = bool(ref_codes - cand_codes) and cand_codes <= ref_codes
@@ -725,11 +799,20 @@ def score(ref: ProductSignature, cand: ProductSignature) -> MatchScore:
     missing_spec = any(
         (label := odonto.especificacao(n)) and label not in cand_spec_labels for n in ref.numbers
     )
-    if (missing_code or missing_spec or (ref.sizes and not cand.sizes)) and value >= EXACT_THRESHOLD:
+    # Medida/numeração da Odonto Master ausente no nome do concorrente
+    missing_measure = bool(ref_numbers) and not cand_numbers
+    if (
+        missing_code or missing_spec or missing_measure or (ref.sizes and not cand.sizes)
+    ) and value >= EXACT_THRESHOLD:
         value = EXACT_THRESHOLD - 0.01
         reasons.append("variação (cor/tamanho/modelo) não informada")
 
     return MatchScore(round(min(value, 1.0), 3), brand_match, reasons, conflict, recall)
+
+
+def _fmt_qty(qty: set[str]) -> str:
+    """{"q6"} → "6 un." (motivos de quantidade)."""
+    return "/".join(sorted(n[1:] for n in qty)) + " un."
 
 
 def _fmt_specs(specs: set[str]) -> str:
@@ -933,6 +1016,62 @@ def with_package(
     return sig
 
 
+# ---------------------------------------------------------------------------
+# Nome × descrição
+# ---------------------------------------------------------------------------
+#
+# Cada loja põe a quantidade num lugar: a Paiva no nome ("Lima V-File (C/6
+# Unidades)", descrição só comercial), a Odonto Master e a MedSul na
+# descrição ("Embalagem com 6 unidades."). As funções abaixo cruzam as duas
+# fontes para comparar a mesma informação dos dois lados.
+
+
+def _name_quantity(sig: ProductSignature) -> Optional[int]:
+    """Quantidade do nome ("C/6 Unidades", "Cx 100"), se houver uma só."""
+    qty = [int(n[1:]) for n in sig.numbers if _QTY_RE.match(n)]
+    return qty[0] if len(qty) == 1 else None
+
+
+def package_with_name(sig: ProductSignature, pkg: Optional[PackageInfo]) -> Optional[PackageInfo]:
+    """
+    Embalagem completada pelo nome: sem descrição de embalagem, "Lima V-File
+    (C/6 Unidades)" vale como "6 unidades"; com a descrição sem quantidade
+    ("Frasco com 6 ml"), a do nome completa a informação.
+    """
+    qty = _name_quantity(sig)
+    if not qty or qty < 2 or sig.is_kit:
+        return pkg
+    if pkg is None:
+        return PackageInfo(is_kit=False, count=qty, unit="unidade")
+    if pkg.count is None:
+        return replace(pkg, count=qty, unit=pkg.unit or "unidade")
+    return pkg
+
+
+def share_quantities(
+    ref: ProductSignature,
+    ref_pkg: Optional[PackageInfo],
+    cand: ProductSignature,
+    cand_pkg: Optional[PackageInfo],
+) -> tuple[ProductSignature, ProductSignature]:
+    """
+    Quantidade do nome de um lado × embalagem da descrição do outro: a
+    Odonto Master diz "Embalagem com 6 unidades" e o concorrente "(C/6
+    Unidades)" no nome → as duas assinaturas passam a ter "c/ 6" e o nome
+    confere; "(C/3 Unidades)" vira conflito de quantidade. Só preenche um
+    lado sem quantidade no nome quando o outro a tem.
+    """
+
+    def _fill(sig: ProductSignature, pkg: Optional[PackageInfo], other: ProductSignature):
+        if _name_quantity(other) is None or any(_QTY_RE.match(n) for n in sig.numbers):
+            return sig
+        if pkg and (pkg.count or 0) > 1 and pkg.unit in _ITEM_UNITS:
+            return replace(sig, numbers=sig.numbers | {f"q{pkg.count}"})
+        return sig
+
+    return _fill(ref, ref_pkg, cand), _fill(cand, cand_pkg, ref)
+
+
 def score_package(
     ref_pkg: Optional[PackageInfo],
     cand_pkg: Optional[PackageInfo],
@@ -1024,6 +1163,14 @@ def build_queries(
     brand_words = _brand_words(canonical_brand(brand_display))
 
     base = re.sub(r"[\(\)\[\]\{\}]", " ", base)
+    # Letra solta da linha fica junto do "File": "V FILE" → "V-FILE" (sozinha,
+    # a letra seria descartada e a busca viraria "Lima Reciprocante FILE")
+    base = re.sub(
+        r"\b([A-Za-z])(\+?)[\s-]*(?=files?\b)",
+        lambda m: m.group(1) + (m.group(2) or "-"),
+        base,
+        flags=re.IGNORECASE,
+    )
     keep: list[str] = []
     for tok in base.split():
         n = normalize(tok)

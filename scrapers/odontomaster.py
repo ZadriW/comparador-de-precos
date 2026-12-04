@@ -108,6 +108,9 @@ class OdontoMasterProduct:
     # O que vem na embalagem (seção "Valor Referente" da página), ex.:
     # "Embalagem com 1 seringa de 4g."
     package_text: str = ""
+    # Especificações e descrição da página (texto): confirmam atributos que
+    # faltam no nome do concorrente ("Material: Níquel-Titânio (NiTi)")
+    details: str = field(default="", repr=False)
     raw: dict = field(default_factory=dict, repr=False)
 
     @property
@@ -146,6 +149,23 @@ class OdontoMasterProduct:
             "package_text": self.package_text,
             "source": "Odonto Master",
         }
+
+
+# Seções com especificações/descrição do produto, em ordem de preferência
+_DETAIL_SECTIONS = ("especificações", "especificacoes", "especificações técnicas",
+                    "informações", "informacoes", "indicação", "indicacao")
+
+
+def _details_text(informations: Any, max_len: int = 3000) -> str:
+    """Especificações e descrição do produto (texto), para cruzar com o concorrente."""
+    parts: list[str] = []
+    for info in informations or []:
+        if not isinstance(info, dict):
+            continue
+        keys = {str(info.get(k) or "").strip().lower() for k in ("type", "title")}
+        if keys & set(_DETAIL_SECTIONS):
+            parts.append(html_to_text(info.get("value")))
+    return " ".join(p for p in parts if p)[:max_len]
 
 
 # Seções da página que descrevem a embalagem, em ordem de preferência
@@ -314,6 +334,7 @@ class OdontoMasterScraper:
 
         return OdontoMasterProduct(
             package_text=_package_text(node.get("informations")),
+            details=_details_text(node.get("informations")),
             name=node.get("productName", "Sem nome"),
             sku=node.get("sku", ""),
             product_id=node.get("productId"),
