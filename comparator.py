@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -63,6 +64,7 @@ from matching import (
     with_description,
     with_package,
 )
+import ia
 from scrapers.base import ScraperError
 from scrapers.dentalcremer import DentalCremerProduct, DentalCremerScraper, SmartHintScraper
 from scrapers.dentalmedsul import DentalMedSulScraper
@@ -105,6 +107,9 @@ _EAN_SEARCH_STORES = frozenset({"Dental Shop"})
 
 # Nota máxima quando os dois lados têm EAN válido e diferente
 _EAN_MISMATCH_CAP = round(EXACT_THRESHOLD - 0.01, 3)
+
+# Candidatos de cada loja enviados à IA de apoio (os de maior nota)
+_IA_CANDIDATOS = 5
 
 
 # ---------------------------------------------------------------------------
@@ -173,6 +178,8 @@ class ComparisonItem:
     package_match: Optional[bool] = None  # None = embalagem não comparável
     price_pick: bool = False  # escolhido pelo preço (a de maior nota destoava)
     coverage: float = 1.0  # fração das palavras da Odonto Master no nome do concorrente
+    ia: Optional[str] = None  # IA de apoio: "confirmado" | "escolhido" | "rejeitado"
+    ia_motivo: str = ""
 
     @property
     def delta(self) -> PriceDelta:
@@ -204,6 +211,8 @@ class ComparisonItem:
             "reasons": self.reasons,
             "price_outlier": self.price_outlier,
             "price_pick": self.price_pick,
+            "ia": self.ia,
+            "ia_motivo": self.ia_motivo,
             "delta": self.delta.to_dict(),
         }
 
@@ -219,6 +228,8 @@ class StoreResult:
     total: int = 0
     termos_usados: list[str] = field(default_factory=list)
     erro: Optional[str] = None
+    # Os de maior nota (até _IA_CANDIDATOS), para a IA de apoio; fora do JSON
+    candidatos: list[ComparisonItem] = field(default_factory=list, repr=False)
 
     @property
     def sucesso(self) -> bool:
@@ -256,6 +267,8 @@ class ComparisonResult:
     error: Optional[str] = None
     # A API da Odonto Master falhou (≠ SKU inexistente)
     service_error: bool = False
+    # A IA de apoio falhou: a escolha ficou com as regras
+    ia_erro: Optional[str] = None
 
     @property
     def found_on_odonto_master(self) -> bool:
@@ -293,6 +306,7 @@ class ComparisonResult:
             "found_any_competitor": self.found_any_competitor,
             "error": self.error,
             "service_error": self.service_error,
+            "ia_erro": self.ia_erro,
             "odonto_master_product": (
                 self.odonto_master_product.to_dict()
                 if self.odonto_master_product
@@ -392,6 +406,28 @@ def _as_price_pick(item: ComparisonItem) -> ComparisonItem:
     picked = replace(item, price_pick=True)
     picked.reasons = item.reasons + [_PRICE_PICK_REASON]
     return picked
+
+
+def _aplicar_veredito(store: StoreResult, v: ia.Veredito) -> None:
+    """
+    A IA dá a palavra final sobre a melhor opção da loja: confirma a das
+    regras, põe outro candidato na frente ou avisa que nenhum confere (a
+    escolha das regras fica, com o aviso). Confiança baixa não muda nada.
+    """
+    if v.confianca == "baixa":
+        return
+    best = store.best_match
+    if v.escolha is None:
+        if best:
+            store.matches[0] = replace(best, ia="rejeitado", ia_motivo=v.motivo)
+        return
+    chosen = store.candidatos[v.escolha]
+    if best and best.concorrente is chosen.concorrente:
+        store.matches[0] = replace(best, ia="confirmado", ia_motivo=v.motivo)
+        return
+    others = [i for i in store.matches if i.concorrente is not chosen.concorrente]
+    store.matches = [replace(chosen, ia="escolhido", ia_motivo=v.motivo)] + others
+    store.similares = [i for i in store.similares if i.concorrente is not chosen.concorrente]
 
 
 def _product_key(prod: DentalCremerProduct) -> str:
@@ -537,10 +573,15 @@ class PriceComparator:
         # Parâmetros legados (para não quebrar código existente)
         max_dc_results: int = 0,
         cache_ttl: float = 900,
+        juiz: Optional[Callable[..., dict[str, ia.Veredito]]] = None,
     ) -> None:
         self.relevance_threshold = relevance_threshold
         self.max_results = max_results or max_dc_results or 20
         self._cache = _TTLCache(cache_ttl)
+        # IA de apoio: desligada sem COMPARADOR_IA (Vercel); "cli" = claude -p
+        if juiz is None and os.environ.get("COMPARADOR_IA") == "cli":
+            juiz = ia.julgar
+        self._juiz = juiz
 
         self._om_scraper = OdontoMasterScraper()
         self._dc_scraper = DentalCremerScraper()
@@ -661,7 +702,47 @@ class PriceComparator:
             odonto_master_product=om_product,
             stores=stores,
             search_term_used=queries[0] if queries else "",
+            ia_erro=self._julgar(om_product, stores, use_cache),
         )
+
+    def _julgar(
+        self,
+        om_product: OdontoMasterProduct,
+        stores: dict[str, StoreResult],
+        use_cache: bool,
+    ) -> Optional[str]:
+        """
+        Pede à IA de apoio o veredito das lojas com candidatos (EAN idêntico
+        dispensa) e o aplica. Devolve o erro da IA, se houver: a comparação
+        segue com a escolha das regras.
+        """
+        if not self._juiz:
+            return None
+        candidatos = {
+            nome: st.candidatos
+            for nome, st in stores.items()
+            if st.candidatos and not (st.best_match and st.best_match.ean_match)
+        }
+        if not candidatos:
+            return None
+        key = ("ia", repr(
+            (om_product.sku, [(n, [_product_key(i.concorrente) for i in c])
+                              for n, c in candidatos.items()])
+        ))
+        cached = self._cache.get(key) if use_cache else None
+        if cached is not None:
+            vereditos = cached[0]
+        else:
+            try:
+                vereditos = self._juiz(om_product, candidatos)
+            except Exception as exc:  # a IA nunca derruba a comparação
+                logger.warning("IA de apoio falhou: %s", exc)
+                return str(exc) or exc.__class__.__name__
+            self._cache.set(key, [vereditos])
+        for nome, v in vereditos.items():
+            logger.info("IA → %s: %s (%s) %s", nome, v.escolha, v.confianca, v.motivo)
+            _aplicar_veredito(stores[nome], v)
+        return None
 
     def search_odonto_master(self, query: str, limit: int = 12) -> list[OdontoMasterProduct]:
         """
@@ -759,6 +840,7 @@ class PriceComparator:
         # preço plausível: substituem uma melhor opção com preço muito
         # diferente (_rank_items)
         alternativas: list[ComparisonItem] = []
+        todos: list[ComparisonItem] = []
         for key, prod in produtos.items():
             ms = scores[key]
             if ms.value < min(self.relevance_threshold, _PRICE_PICK_FLOOR):
@@ -774,6 +856,7 @@ class PriceComparator:
                 package_match=package_matches[key],
                 coverage=ms.coverage,
             )
+            todos.append(item)
             if (
                 ms.value >= _PRICE_PICK_FLOOR
                 and ms.brand_match is not False
@@ -793,6 +876,9 @@ class PriceComparator:
             all_produtos=list(produtos.values()),
             total=len(produtos),
             termos_usados=termos,
+            candidatos=sorted(todos, key=lambda i: i.relevance_score, reverse=True)[
+                :_IA_CANDIDATOS
+            ],
         )
 
         logger.info(
@@ -851,6 +937,9 @@ if __name__ == "__main__":
         print(f"    Preco : R$ {om.price:.2f}  (lista: R$ {om.list_price:.2f})")
         print(f"    URL   : {om.url}")
 
+    if result.ia_erro:
+        print(f"\n[IA]  indisponível: {result.ia_erro}")
+
     for store_name, store_result in result.stores.items():
         print(f"\n{'─'*70}")
         icon = "[OK]" if store_result.matches else ("[--]" if store_result.all_produtos else "[X]")
@@ -874,6 +963,8 @@ if __name__ == "__main__":
                 print(f"        Emb.  : {dc.descricao}")
             if match.reasons:
                 print(f"        Motivo: {', '.join(match.reasons)}")
+            if match.ia:
+                print(f"        IA    : {match.ia} — {match.ia_motivo}")
             print(f"        Preço : R$ {dc.preco_final:.2f}{pix}{alerta}")
             print(f"        Delta : {arrow} {delta.label}")
             print(f"        URL   : {dc.url}")

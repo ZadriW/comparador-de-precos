@@ -102,6 +102,40 @@ numeração de fio de sutura) ficam em `aplicar_contexto` e `especificacao_do_ti
 dos dois lados (`ESPECIFICACOES`) são conflito. Quando o nome do concorrente não indica o tipo, a categoria da loja é usada
 (`matching.with_category`), exceto em acessórios ("… para …").
 
+### IA de apoio (`ia.py`)
+
+As regras acertam o que alguém já ensinou a elas; em produtos "não óbvios" o candidato certo aparece na
+busca, mas outro fica com a nota maior. A IA de apoio dá a palavra final: depois da busca, os 5 candidatos
+de maior nota de cada loja (inclusive "similares" e abaixo do corte) vão, numa única chamada, para o
+Claude, junto com nome, variação, EAN, embalagem, descrição e preço da Odonto Master. Ele responde, por
+loja, qual é o mesmo produto (ou nenhum), com a confiança e um motivo curto:
+
+| Resposta | Na tela |
+|----------|---------|
+| o mesmo que as regras escolheram | selo "Confirmado pela IA" |
+| outro candidato | ele passa a ser a melhor opção, com o selo "Escolhido pela IA" |
+| nenhum confere | a escolha das regras fica, com o aviso "IA não confirmou" |
+| confiança baixa | nada muda |
+
+O motivo aparece ao passar o mouse sobre o selo. EAN idêntico dispensa a IA. Se ela falhar (sem resposta
+em 90 s, formato inválido), a comparação segue com as regras e a tela avisa "IA indisponível". O veredito
+fica 15 min em cache, como as buscas.
+
+**Por enquanto só local**: a IA liga com `COMPARADOR_IA=cli` e chama o Claude Code em modo headless
+(`claude -p`, sem ferramentas, hooks nem plugins), usando o login do Claude Code da máquina. Sem a variável
+(como na Vercel), nada muda. Para usar a API, troque só `ia._chamar_cli`.
+
+```bash
+# PowerShell: $env:COMPARADOR_IA = "cli"; python app.py
+COMPARADOR_IA=cli python app.py
+COMPARADOR_IA=cli python comparator.py 121580
+```
+
+**Medir o acerto**: `data/gabarito.json` guarda, por SKU da Odonto Master, o SKU certo em cada loja
+(`null` = a loja não vende). `python avaliar.py` compara cada SKU só com as regras e com regras + IA e
+mostra os acertos por loja (`--sem-ia` roda só as regras). Cada produto que a chefa vir errado entra no
+gabarito.
+
 ### Testes
 
 ```bash

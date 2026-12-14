@@ -195,6 +195,7 @@
       padding: 10px 14px; border-radius: var(--radius-sm); font-size: .9rem; font-weight: 500;
     }
     .alert-soft.bad { background: var(--bad-bg); color: var(--bad); border: 1px solid var(--bad-line); }
+    .alert-soft.warn { background: var(--warn-bg); color: var(--warn); }
 
     /* ═══════════════════════ Cartões base ═══════════════════════ */
     .panel {
@@ -536,6 +537,13 @@
 <body>
 
 {# ── Linha de produto concorrente (outras opções / similares) ── #}
+{% macro ia_chip(m) %}
+  {%- if m.ia == "confirmado" %}<span class="chip good" title="{{ m.ia_motivo }}"><i class="bi bi-stars"></i>Confirmado pela IA</span>
+  {%- elif m.ia == "escolhido" %}<span class="chip good" title="{{ m.ia_motivo }}"><i class="bi bi-stars"></i>Escolhido pela IA</span>
+  {%- elif m.ia == "rejeitado" %}<span class="chip warn" title="{{ m.ia_motivo }}"><i class="bi bi-stars"></i>IA não confirmou</span>
+  {%- endif %}
+{% endmacro %}
+
 {% macro offer_row(m, show_delta=true) %}
   {% set c = m.concorrente %}{% set d = m.delta %}{% set lvl = LEVEL_INFO[m.match_level] %}
   <div class="list-row">
@@ -553,6 +561,7 @@
         {% if not c.disponivel %}<span class="chip bad">Sem estoque</span>{% endif %}
         {% if m.price_pick %}<span class="chip good" title="A opção de maior nota tinha preço muito diferente; esta é do mesmo tipo e tem preço próximo ao da Odonto Master"><i class="bi bi-cash-coin"></i>Escolhido pelo preço</span>{% endif %}
         {% if m.price_outlier %}<span class="chip warn"><i class="bi bi-exclamation-triangle"></i>Preço muito diferente</span>{% endif %}
+        {{ ia_chip(m) }}
       </div>
     </div>
     <div class="list-price">
@@ -672,6 +681,12 @@
           {% set ov = result.overview %}
           {% set v = ov.verdict %}
           {% set st_ = ov.stats %}
+
+          {% if result.ia_erro %}
+          <div class="alert-soft warn" title="{{ result.ia_erro }}">
+            <i class="bi bi-stars"></i><span>IA indisponível: a escolha foi feita pelas regras.</span>
+          </div>
+          {% endif %}
 
           <!-- ═══════════ 1. Produto ═══════════ -->
           <section class="panel product-hero">
@@ -868,6 +883,7 @@
                           {% if not c.disponivel %}<span class="chip bad">Sem estoque</span>{% endif %}
                           {% if bm.price_pick %}<span class="chip good" title="A opção de maior nota tinha preço muito diferente; esta é do mesmo tipo e tem preço próximo ao da Odonto Master"><i class="bi bi-cash-coin"></i>Escolhido pelo preço</span>{% endif %}
                           {% if bm.price_outlier %}<span class="chip warn"><i class="bi bi-exclamation-triangle"></i>Preço muito diferente</span>{% endif %}
+                          {{ ia_chip(bm) }}
                         </div>
                         <h4>{{ c.nome }}</h4>
                         {% if c.descricao %}<p class="pkg-line" title="Descrição da loja"><i class="bi bi-box-seam"></i>{{ c.descricao }}</p>{% endif %}
