@@ -1,8 +1,10 @@
 # Comparador de Preços — Dental Odonto Master
 
 Sistema web para comparar preços de produtos odontológicos da **Dental Odonto Master** com
-**Dental Cremer**, **Dental Speed**, **Dental Shop**, **Surya Dental**, **Dental Paiva** e
-**Dental MedSul**.
+**Dental Cremer**, **Dental Speed**, **Dental Shop**, **Surya Dental** e **Dental Paiva**.
+
+A **Dental MedSul** saiu do comparador em 12/2026: o site passou a exigir o desafio anti-robô do
+Cloudflare em todas as páginas. Volta se a loja liberar um acesso autorizado (API, feed de preços).
 
 ## Como funciona
 
@@ -16,7 +18,7 @@ Sistema web para comparar preços de produtos odontológicos da **Dental Odonto 
 2. O sistema consulta a **API GraphQL Wake/Fbits** da Odonto Master e obtém nome, marca, imagem, preço,
    **EAN** e os **atributos da variante** (ex.: "TAMANHO DE LUVA: GRANDE"). O nome não traz a variação —
    o SKU 143026 "Sonda Exploradora - ICE" é a Nº47 —, então ela é somada ao nome usado na comparação
-3. Gera termos de busca a partir do nome (`matching.build_queries`) e consulta as 6 lojas em paralelo.
+3. Gera termos de busca a partir do nome (`matching.build_queries`) e consulta as 5 lojas em paralelo.
    Em cada loja a busca é em cascata: se o 1º termo não trouxer um produto "exato", tenta o próximo
    (EAN, só na Dental Shop → sem marca → com marca → núcleo curto → "1ª palavra + códigos + marca" →
    grafia alternativa do vocabulário odontológico, ex.: "Boticão" → "Fórceps").
@@ -28,7 +30,7 @@ Sistema web para comparar preços de produtos odontológicos da **Dental Odonto 
    - **Embalagem pela descrição**: o título nem sempre diferencia kit de unidade (na Dental Cremer o kit com
      2 seringas + primer e a seringa avulsa do Transbond XT têm o mesmo nome). O sistema lê o que vem na
      embalagem — seção "Valor Referente" da Odonto Master, `Description` da SmartHint (Cremer/Speed/Paiva),
-     início da `description` da VTEX (Shop), `short_description` da Surya e o resumo do card da MedSul — e compara kit × unidade,
+     início da `description` da VTEX (Shop), `short_description` da Surya — e compara kit × unidade,
      quantidade (1 × 2 seringas) e conteúdo (2,5 g × 5 g). A descrição aparece abaixo do nome de cada
      produto, e o selo "Mesma embalagem" marca quando ela confere. Quando a Odonto Master informa o
      conteúdo, entra um termo extra no fim da cascata ("Adesivo Ortodôntico Transbond XT 4g")
@@ -253,8 +255,7 @@ Preços/
 │   ├── dentalspeed.py      # SmartHint (fallback: HTML Magento 2)
 │   ├── dentalshop.py       # VTEX Intelligent Search
 │   ├── suryadental.py      # GraphQL Adobe Commerce
-│   ├── dentalpaiva.py      # SmartHint (feed Wbuy)
-│   └── dentalmedsul.py     # HTML da busca do Magento 1 + dataLayer
+│   └── dentalpaiva.py      # SmartHint (feed Wbuy)
 ├── templates/
 │   └── index.html          # Interface web (Bootstrap 5)
 ├── pwa/
@@ -273,7 +274,6 @@ Preços/
 | Dental Shop | REST JSON (VTEX) | `/api/io/_v/api/intelligent-search/product_search/` | `operator=or` (o padrão "and" esvazia buscas) |
 | Surya Dental | GraphQL (Adobe Commerce) | `https://www.suryadental.com.br/graphql` | via curl-cffi; detalhes abaixo |
 | Dental Paiva | REST JSON (SmartHint) | mesmo endpoint da Cremer | `shcode=SH-428351`; detalhes abaixo |
-| Dental MedSul | HTML (Magento 1) | `https://www.dentalmedsul.com.br/catalogsearch/result/` | via curl-cffi; detalhes abaixo |
 
 ### Surya Dental — particularidades
 
@@ -292,20 +292,6 @@ Preços/
 - todo item traz a variação "Gênero: unisex", ignorada (não é variação do produto)
 - catálogo focado em endodontia e equipamentos; a busca da SmartHint é ampla e traz itens sem
   relação, que a pontuação descarta
-
-### Dental MedSul — particularidades
-
-- Magento 1 (Yepcomm), sem API de catálogo. A página de busca traz um `dataLayer` com
-  `categoryProducts` (id, nome, SKU e preço normal); link, imagem, resumo da embalagem, preço "de",
-  preço à vista (~3% menor, exibido como Pix) e estoque vêm do card `li[data-product-id]`
-- produto esgotado: card sem preço e com "Me avise quando chegar"
-- com um único resultado, o Magento redireciona para a página do produto (`pageType`
-  `catalog/product/view`); o scraper lê essa página também
-- configuráveis (luvas P/M/G) aparecem uma vez, sem o tamanho; os tamanhos só estão na página do
-  produto e, nos casos vistos, têm o mesmo preço
-- a busca exige todas as palavras do termo: "Luva Procedimento Látex Pó" não acha "Luva de Látex
-  com Pó - Medix"
-- sem EAN; a marca é o sufixo " - Marca" do nome
 
 ## Adicionando novas dentais
 

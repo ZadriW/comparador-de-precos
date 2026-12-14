@@ -5,13 +5,12 @@ Comparador de Preços — Dental Odonto Master vs múltiplas dentais
 Fluxo principal:
   1. Recebe um SKU da Odonto Master
   2. Consulta a API da Odonto Master → obtém nome, marca e preço do produto
-  3. Gera termos de busca (matching.build_queries) e busca em paralelo em 6 lojas:
+  3. Gera termos de busca (matching.build_queries) e busca em paralelo em 5 lojas:
        - Dental Cremer  (SmartHint)
        - Dental Speed   (SmartHint, fallback HTML Magento 2)
        - Dental Shop    (VTEX API — aceita busca por EAN)
        - Surya Dental   (Adobe Commerce GraphQL)
        - Dental Paiva   (SmartHint)
-       - Dental MedSul  (HTML da busca do Magento 1)
      Em cada loja a busca é em cascata: se o primeiro termo não trouxer um
      produto "exato", tenta o próximo. Nas lojas que buscam por EAN, o EAN da
      Odonto Master é o primeiro termo.
@@ -67,7 +66,6 @@ from matching import (
 import ia
 from scrapers.base import ScraperError
 from scrapers.dentalcremer import DentalCremerProduct, DentalCremerScraper, SmartHintScraper
-from scrapers.dentalmedsul import DentalMedSulScraper
 from scrapers.dentalpaiva import DentalPaivaScraper
 from scrapers.dentalshop import DentalShopScraper
 from scrapers.dentalspeed import DentalSpeedScraper
@@ -577,7 +575,6 @@ class PriceComparator:
         "Dental Shop",
         "Surya Dental",
         "Dental Paiva",
-        "Dental MedSul",
     ]
 
     def __init__(
@@ -603,7 +600,6 @@ class PriceComparator:
         self._dsh_scraper = DentalShopScraper()
         self._su_scraper = SuryaDentalScraper()
         self._pv_scraper = DentalPaivaScraper()
-        self._ms_scraper = DentalMedSulScraper()
 
         self._fetchers: dict[str, Callable[[str], list[DentalCremerProduct]]] = {
             "Dental Cremer": lambda t: self._fetch_smarthint(self._dc_scraper, t),
@@ -611,7 +607,6 @@ class PriceComparator:
             "Dental Shop": lambda t: self._dsh_scraper.buscar(t, tamanho=self.max_results),
             "Surya Dental": lambda t: self._su_scraper.buscar(t, tamanho=self.max_results),
             "Dental Paiva": lambda t: self._fetch_smarthint(self._pv_scraper, t),
-            "Dental MedSul": lambda t: self._ms_scraper.buscar(t, tamanho=self.max_results),
         }
 
     # ------------------------------------------------------------------
