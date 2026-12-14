@@ -121,19 +121,39 @@ class AplicarVereditoTests(unittest.TestCase):
         self.assertEqual(st.similares[0].ia_motivo, "motivo Dental Cremer")
         self.assertEqual([i.concorrente.sku for i in st.similares], ["c1", "c2"])
 
-    def test_descartado_da_mesma_marca_e_embalagem_vai_para_a_ia(self):
-        # Nome enganoso (nota 0), mas mesma marca e "Embalagem com 1 unidade"
-        certo = replace(_prod("Cureta Nº 5 - Ice", "d1", 13.0), descricao="Embalagem com 1 unidade.")
-        sem_embalagem = _prod("Cureta Nº 5 - Ice", "d2", 13.0)
+    def test_mesma_marca_vai_para_a_ia_mesmo_com_nota_zero(self):
+        # Nome enganoso para as regras (nota 0), mas da mesma marca
+        certo = _prod("Cureta Nº 5 - Ice", "d1", 13.0)
+        outra_marca = replace(_prod("Cureta Nº 5 - Hu-Friedy", "d2", 13.0), marca="Hu-Friedy")
         juiz = _Juiz({"Dental Cremer": "Cureta Nº 5 - Ice"})
-        st = _comparador(juiz, {"Dental Cremer": CREMER + [certo, sem_embalagem]}).compare_by_sku(
+        st = _comparador(juiz, {"Dental Cremer": CREMER + [certo, outra_marca]}).compare_by_sku(
             "143026"
         ).stores["Dental Cremer"]
         skus = [i.concorrente.sku for i in juiz.recebido["Dental Cremer"]]
         self.assertIn("d1", skus)
-        self.assertNotIn("d2", skus)
+        self.assertNotIn("d2", skus)  # outra marca com nota baixa não ocupa vaga
         self.assertEqual(st.best_match.concorrente.sku, "d1")
         self.assertEqual(st.best_match.ia, "escolhido")
+
+    def test_outras_marcas_nao_tiram_a_vaga_da_mesma_marca(self):
+        # 135203 na Surya: cinco "Sugador Endodôntico" de outras marcas têm nota
+        # de nome maior que o da SSPlus ("Plastico Endo"), a escolha das regras
+        marcas = ["WA", "2I", "Maquira", "Indusbello", "Andrade Gomes", "Biodinamica", "Kulzer", "SDI"]
+        outras = [
+            replace(_prod(f"Sonda Exploradora Nº 5 - {m}", f"o{i}", 13.0), marca=m)
+            for i, m in enumerate(marcas)
+        ]
+        certo = _prod("Sonda Exploradora Plastica Descartavel Colors Nº 5 - Ice", "ice", 13.0)
+        juiz = _Juiz({})
+        st = _comparador(juiz, {"Surya Dental": outras + [certo]}).compare_by_sku(
+            "143026"
+        ).stores["Surya Dental"]
+        itens = juiz.recebido["Surya Dental"]
+        self.assertEqual(itens[0].concorrente.sku, "ice")
+        self.assertLess(itens[0].relevance_score, max(i.relevance_score for i in itens))
+        # a IA viu a escolha das regras e disse "nenhum": aí sim a loja fica sem
+        self.assertIsNone(st.best_match)
+        self.assertEqual(st.similares[0].concorrente.sku, "ice")
 
     def test_confianca_baixa_nao_muda_nada(self):
         juiz = _Juiz({"Dental Cremer": "Sonda Exploradora Nº 17 - Ice"}, confianca="baixa")
@@ -158,14 +178,15 @@ class AplicarVereditoTests(unittest.TestCase):
         self.assertEqual(set(juiz.recebido), {"Dental Cremer"})
         self.assertIsNone(r.stores["Dental Shop"].best_match.ia)
 
-    def test_candidatos_no_maximo_cinco_por_nota(self):
+    def test_candidatos_no_maximo_oito_mesma_marca_primeiro(self):
         muitos = CREMER + [
             _prod(f"Sonda Exploradora Nº 5 Modelo {i} - Ice", f"x{i}", 13.0) for i in range(6)
-        ]
+        ] + [replace(_prod("Sonda Exploradora Nº 5 - Golgran", "g1", 13.0), marca="Golgran")]
         juiz = _Juiz({})
         _comparador(juiz, {"Dental Cremer": muitos}).compare_by_sku("143026")
         itens = juiz.recebido["Dental Cremer"]
-        self.assertEqual(len(itens), 5)
+        self.assertEqual(len(itens), 8)
+        self.assertNotIn("g1", [i.concorrente.sku for i in itens])  # 9 da mesma marca
         notas = [i.relevance_score for i in itens]
         self.assertEqual(notas, sorted(notas, reverse=True))
 

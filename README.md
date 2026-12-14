@@ -107,10 +107,12 @@ dos dois lados (`ESPECIFICACOES`) são conflito. Quando o nome do concorrente n�
 ### IA de apoio (`ia.py`)
 
 As regras acertam o que alguém já ensinou a elas; em produtos "não óbvios" o candidato certo aparece na
-busca, mas outro fica com a nota maior. A IA de apoio dá a palavra final: depois da busca, os 5 candidatos
-de maior nota de cada loja (inclusive "similares" e abaixo do corte), mais até 3 descartados pela nota que
-tenham a mesma marca e a mesma embalagem (o nome pode enganar as regras: "Resina Ortodôntica" na Surya é o
-"Adesivo Ortodôntico" Transbond XT), vão, numa única chamada, para o Claude, junto com nome, variação, EAN, embalagem, descrição e preço da Odonto Master. Ele responde, por
+busca, mas outro fica com a nota maior. A IA de apoio dá a palavra final, e a nota de nome não decide quem
+ela vê: depois da busca, até 8 candidatos de cada loja — primeiro os da **mesma marca** (ou marca
+desconhecida), qualquer que seja a nota, e só depois os de outras marcas — vão, numa única chamada, para o
+Claude. A melhor opção das regras sempre vai junto. O nome engana as regras ("Resina Ortodôntica" na Surya é
+o "Adesivo Ortodôntico" Transbond XT; "Sugador Plastico Endo" é o "Sugador Endodôntico" da SSPlus), mas não
+a IA, que recebe os candidatos junto com nome, variação, EAN, embalagem, descrição e preço da Odonto Master. Ele responde, por
 loja, qual é o mesmo produto (ou nenhum), com a confiança e um motivo curto:
 
 | Resposta | Na tela |

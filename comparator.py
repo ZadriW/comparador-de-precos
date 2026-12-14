@@ -106,10 +106,8 @@ _EAN_SEARCH_STORES = frozenset({"Dental Shop"})
 # Nota máxima quando os dois lados têm EAN válido e diferente
 _EAN_MISMATCH_CAP = round(EXACT_THRESHOLD - 0.01, 3)
 
-# Candidatos de cada loja enviados à IA de apoio (os de maior nota), mais os
-# de maior nota entre os descartados com a mesma marca e a mesma embalagem
-_IA_CANDIDATOS = 5
-_IA_DESCARTADOS = 3
+# Candidatos de cada loja enviados à IA de apoio (_candidatos_ia)
+_IA_CANDIDATOS = 8
 
 
 # ---------------------------------------------------------------------------
@@ -389,8 +387,24 @@ def _rank_items(
     return [best] + items
 
 
-def _top(items: list[ComparisonItem], n: int) -> list[ComparisonItem]:
-    return sorted(items, key=lambda i: i.relevance_score, reverse=True)[:n]
+def _candidatos_ia(
+    itens: list[ComparisonItem], best: Optional[ComparisonItem]
+) -> list[ComparisonItem]:
+    """
+    Candidatos enviados à IA. A nota de nome não decide quem ela vê: os da
+    mesma marca (ou marca desconhecida) vêm primeiro, qualquer que seja a
+    nota ("Sugador Plastico Endo" da SSPlus não perde a vaga para cinco
+    "Sugador Endodôntico" de outras marcas), e outras marcas só completam as
+    vagas. A melhor opção das regras sempre vai: um "nenhum confere" da IA
+    precisa tê-la visto.
+    """
+    pool = sorted(
+        (i for i in itens if i.brand_match is not False or i.relevance_score >= _PRICE_PICK_FLOOR),
+        key=lambda i: (i.brand_match is False, -i.relevance_score),
+    )[:_IA_CANDIDATOS]
+    if best and all(i.concorrente is not best.concorrente for i in pool):
+        pool = [best] + pool[: _IA_CANDIDATOS - 1]
+    return pool
 
 
 def _best_alternative(
@@ -849,11 +863,7 @@ class PriceComparator:
         # preço plausível: substituem uma melhor opção com preço muito
         # diferente (_rank_items)
         alternativas: list[ComparisonItem] = []
-        todos: list[ComparisonItem] = []
-        # Abaixo do corte, mas com a mesma marca e a mesma embalagem: a IA
-        # também os vê, caso o nome engane as regras ("Resina Ortodôntica" =
-        # "Adesivo Ortodôntico")
-        descartados: list[ComparisonItem] = []
+        avaliados: list[ComparisonItem] = []
         for key, prod in produtos.items():
             ms = scores[key]
             item = ComparisonItem(
@@ -867,11 +877,9 @@ class PriceComparator:
                 package_match=package_matches[key],
                 coverage=ms.coverage,
             )
+            avaliados.append(item)
             if ms.value < min(self.relevance_threshold, _PRICE_PICK_FLOOR):
-                if ms.brand_match is True and item.package_match is True:
-                    descartados.append(item)
                 continue
-            todos.append(item)
             if (
                 ms.value >= _PRICE_PICK_FLOOR
                 and ms.brand_match is not False
@@ -884,14 +892,15 @@ class PriceComparator:
                 continue
             (similares if ms.brand_match is False else matches).append(item)
 
+        ranked = _rank_items(matches, om_product.price, alternativas)
         result = StoreResult(
             fonte=store_name,
-            matches=_rank_items(matches, om_product.price, alternativas),
+            matches=ranked,
             similares=_rank_items(similares, om_product.price),
             all_produtos=list(produtos.values()),
             total=len(produtos),
             termos_usados=termos,
-            candidatos=_top(todos, _IA_CANDIDATOS) + _top(descartados, _IA_DESCARTADOS),
+            candidatos=_candidatos_ia(avaliados, ranked[0] if ranked else None),
         )
 
         logger.info(
