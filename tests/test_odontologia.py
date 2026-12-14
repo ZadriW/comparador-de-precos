@@ -53,6 +53,9 @@ class SameDentalProductTests(unittest.TestCase):
         ("Resina Composta Filtek Z350 XT A2 - 3M", "Resina Filtek Z350 XT A2 - 3M"),
         # Surya abrevia 1:100.000 como 1:100
         ("Anestésico Articaine 4% 1:100.000 - NOVA DFL", "Anestesico Articaine 4% 1:100 - DFL"),
+        # Surya chama o adesivo de colagem de "resina ortodôntica"
+        ("Adesivo Ortodôntico 3M Transbond XT - Solventum",
+         "Resina Ortodontica 3M Transbond XT - Solventum"),
     ]
 
     def test_exact(self):
@@ -80,6 +83,13 @@ class DifferentDentalProductTests(unittest.TestCase):
         ("Fio de Sutura Seda 4-0 - Procare", "Fio de Sutura Nylon 4-0 - Procare"),
         ("Anestésico Mepivacaína 3% sem vasoconstritor - DFL",
          "Anestésico Mepivacaína 3% com Epinefrina - DFL"),
+        # Linhas Transbond diferentes
+        ("Adesivo Ortodôntico 3M Transbond XT - Solventum",
+         "Adesivo Ortodontico 3M Transbond Plus Color Change - Solventum"),
+        ("Adesivo Ortodôntico 3M Transbond XT - Solventum",
+         "Resina Ortodontica 3M Transbond Supreme LV - Solventum"),
+        # Resina comum continua outro tipo de produto
+        ("Adesivo Ortodôntico 3M Transbond XT - Solventum", "Resina 3M Filtek Z350 XT - Solventum"),
         ("Anestésico Septanest 4% c/ Epinefrina 1:100.000 - Septodont",
          "Anestésico Lidocaína 2% c/ Epinefrina 1:100.000 - Septodont"),
         ("Silicone de Adição Leve - Zhermack", "Silicone de Adição Pesado - Zhermack"),

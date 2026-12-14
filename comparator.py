@@ -108,8 +108,10 @@ _EAN_SEARCH_STORES = frozenset({"Dental Shop"})
 # Nota máxima quando os dois lados têm EAN válido e diferente
 _EAN_MISMATCH_CAP = round(EXACT_THRESHOLD - 0.01, 3)
 
-# Candidatos de cada loja enviados à IA de apoio (os de maior nota)
+# Candidatos de cada loja enviados à IA de apoio (os de maior nota), mais os
+# de maior nota entre os descartados com a mesma marca e a mesma embalagem
 _IA_CANDIDATOS = 5
+_IA_DESCARTADOS = 3
 
 
 # ---------------------------------------------------------------------------
@@ -389,6 +391,10 @@ def _rank_items(
     return [best] + items
 
 
+def _top(items: list[ComparisonItem], n: int) -> list[ComparisonItem]:
+    return sorted(items, key=lambda i: i.relevance_score, reverse=True)[:n]
+
+
 def _best_alternative(
     alternatives: Sequence[ComparisonItem], om_price: float
 ) -> ComparisonItem:
@@ -411,15 +417,23 @@ def _as_price_pick(item: ComparisonItem) -> ComparisonItem:
 def _aplicar_veredito(store: StoreResult, v: ia.Veredito) -> None:
     """
     A IA dá a palavra final sobre a melhor opção da loja: confirma a das
-    regras, põe outro candidato na frente ou avisa que nenhum confere (a
-    escolha das regras fica, com o aviso). Confiança baixa não muda nada.
+    regras, põe outro candidato na frente ou avisa que nenhum confere. Com
+    confiança alta, nenhum conferir deixa a loja sem correspondência (os
+    descartados vão para os similares); com média, a escolha das regras
+    fica, com o aviso. Confiança baixa não muda nada.
     """
     if v.confianca == "baixa":
         return
     best = store.best_match
     if v.escolha is None:
-        if best:
-            store.matches[0] = replace(best, ia="rejeitado", ia_motivo=v.motivo)
+        if not best:
+            return
+        rejeitado = replace(best, ia="rejeitado", ia_motivo=v.motivo)
+        if v.confianca == "alta":
+            store.similares = [rejeitado] + store.matches[1:] + store.similares
+            store.matches = []
+        else:
+            store.matches[0] = rejeitado
         return
     chosen = store.candidatos[v.escolha]
     if best and best.concorrente is chosen.concorrente:
@@ -841,10 +855,12 @@ class PriceComparator:
         # diferente (_rank_items)
         alternativas: list[ComparisonItem] = []
         todos: list[ComparisonItem] = []
+        # Abaixo do corte, mas com a mesma marca e a mesma embalagem: a IA
+        # também os vê, caso o nome engane as regras ("Resina Ortodôntica" =
+        # "Adesivo Ortodôntico")
+        descartados: list[ComparisonItem] = []
         for key, prod in produtos.items():
             ms = scores[key]
-            if ms.value < min(self.relevance_threshold, _PRICE_PICK_FLOOR):
-                continue
             item = ComparisonItem(
                 odonto_master=om_product,
                 concorrente=prod,
@@ -856,6 +872,10 @@ class PriceComparator:
                 package_match=package_matches[key],
                 coverage=ms.coverage,
             )
+            if ms.value < min(self.relevance_threshold, _PRICE_PICK_FLOOR):
+                if ms.brand_match is True and item.package_match is True:
+                    descartados.append(item)
+                continue
             todos.append(item)
             if (
                 ms.value >= _PRICE_PICK_FLOOR
@@ -876,9 +896,7 @@ class PriceComparator:
             all_produtos=list(produtos.values()),
             total=len(produtos),
             termos_usados=termos,
-            candidatos=sorted(todos, key=lambda i: i.relevance_score, reverse=True)[
-                :_IA_CANDIDATOS
-            ],
+            candidatos=_top(todos, _IA_CANDIDATOS) + _top(descartados, _IA_DESCARTADOS),
         )
 
         logger.info(

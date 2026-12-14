@@ -129,6 +129,8 @@ TERMOS: dict[str, tuple[str, ...]] = {
     "mepivacaina": ("mepivacaine",),
     "prilocaina": ("prilocaine",),
     # Ortodontia
+    # Resina ortodôntica é o adesivo de colagem de braquetes (Transbond XT)
+    "adesivo ortodontico": ("resina ortodontica", "resina ortodontico", "adesivo ortodontico"),
     "braquete": ("bracket", "braquete"),
     "elastico corrente": (
         "corrente elastica", "elastico corrente", "elastico cadeia", "cadeia elastica",
@@ -341,6 +343,11 @@ FACETAS: dict[str, dict[str, tuple[str, ...]]] = {
         "polipropileno": ("polipropileno",),
     },
     "clareamento": {"consultorio": ("consultorio",), "caseiro": ("caseiro",)},
+    "linha transbond": {
+        "xt": ("transbond xt",),
+        "plus": ("transbond plus",),
+        "supreme": ("transbond supreme",),
+    },
     "peroxido": {"carbamida": ("carbamida",), "hidrogenio": ("hidrogenio",)},
 }
 
@@ -414,6 +421,8 @@ ALIASES_BUSCA: tuple[tuple[str, str], ...] = (
     ("hidrocoloide irreversivel", "alginato"),
     ("fio afastador", "fio retrator"),
     ("fio retrator", "fio afastador"),
+    ("adesivo ortodontico", "resina ortodontica"),
+    ("resina ortodontica", "adesivo ortodontico"),
 )
 
 # ---------------------------------------------------------------------------

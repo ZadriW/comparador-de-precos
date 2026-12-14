@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import unittest
+from dataclasses import replace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -106,10 +107,33 @@ class AplicarVereditoTests(unittest.TestCase):
         self.assertIn("c3", st.to_dict()["best_match"]["concorrente"]["sku"])
         self.assertEqual(st.to_dict()["best_match"]["ia"], "escolhido")
 
-    def test_ia_nenhum_mantem_escolha_com_aviso(self):
-        st = _comparador(_Juiz({})).compare_by_sku("143026").stores["Dental Cremer"]
+    def test_ia_nenhum_com_confianca_media_mantem_escolha_com_aviso(self):
+        juiz = _Juiz({}, confianca="media")
+        st = _comparador(juiz).compare_by_sku("143026").stores["Dental Cremer"]
         self.assertEqual(st.best_match.concorrente.sku, "c1")
         self.assertEqual(st.best_match.ia, "rejeitado")
+
+    def test_ia_nenhum_com_confianca_alta_deixa_a_loja_sem_correspondencia(self):
+        st = _comparador(_Juiz({})).compare_by_sku("143026").stores["Dental Cremer"]
+        self.assertIsNone(st.best_match)
+        self.assertEqual(st.similares[0].concorrente.sku, "c1")
+        self.assertEqual(st.similares[0].ia, "rejeitado")
+        self.assertEqual(st.similares[0].ia_motivo, "motivo Dental Cremer")
+        self.assertEqual([i.concorrente.sku for i in st.similares], ["c1", "c2"])
+
+    def test_descartado_da_mesma_marca_e_embalagem_vai_para_a_ia(self):
+        # Nome enganoso (nota 0), mas mesma marca e "Embalagem com 1 unidade"
+        certo = replace(_prod("Cureta Nº 5 - Ice", "d1", 13.0), descricao="Embalagem com 1 unidade.")
+        sem_embalagem = _prod("Cureta Nº 5 - Ice", "d2", 13.0)
+        juiz = _Juiz({"Dental Cremer": "Cureta Nº 5 - Ice"})
+        st = _comparador(juiz, {"Dental Cremer": CREMER + [certo, sem_embalagem]}).compare_by_sku(
+            "143026"
+        ).stores["Dental Cremer"]
+        skus = [i.concorrente.sku for i in juiz.recebido["Dental Cremer"]]
+        self.assertIn("d1", skus)
+        self.assertNotIn("d2", skus)
+        self.assertEqual(st.best_match.concorrente.sku, "d1")
+        self.assertEqual(st.best_match.ia, "escolhido")
 
     def test_confianca_baixa_nao_muda_nada(self):
         juiz = _Juiz({"Dental Cremer": "Sonda Exploradora Nº 17 - Ice"}, confianca="baixa")

@@ -229,7 +229,10 @@ class PackageTests(unittest.TestCase):
             "Adesivo Ortodôntico 3M Transbond XT - Solventum", "3M",
             package=parse_package("Embalagem com 1 seringa de 4g."),
         )
-        self.assertEqual(queries[-1], "Adesivo Ortodôntico Transbond XT 4g")
+        # O conteúdo vem antes da grafia alternativa, que fecha a cascata
+        self.assertEqual(
+            queries[-2:], ["Adesivo Ortodôntico Transbond XT 4g", "resina ortodontica transbond xt"]
+        )
 
 
 class VocabularyTests(unittest.TestCase):

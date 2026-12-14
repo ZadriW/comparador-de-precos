@@ -35,7 +35,7 @@ Sistema web para comparar preços de produtos odontológicos da **Dental Odonto 
 4. Pontua cada produto encontrado (`matching.score`) e classifica:
    - **Exato** (≥ 85%), **Provável** (≥ 65%) ou **Similar** (≥ 50%)
    - itens da **mesma marca** (ou marca desconhecida) entram na comparação principal
-   - itens de **outra marca** aparecem em "Similares de outras marcas", sem delta destacado
+   - itens de **outra marca** aparecem em "Similares", sem delta destacado
 5. A **melhor opção** de cada loja é escolhida nesta ordem: mesmo EAN → maior nível
    (exato > provável > similar) → dentro do nível, preço plausível → entre notas praticamente iguais, mesma
    embalagem, marca confirmada, em estoque e preço mais próximo do da Odonto Master.
@@ -57,7 +57,7 @@ Sistema web para comparar preços de produtos odontológicos da **Dental Odonto 
 | Códigos de modelo | Z350 × Z250 |
 | "com X" × "sem X" | Luva **com** pó × **sem** pó |
 | Kit / DuoPack × unidade, combos com "+" ou "grátis" | "Kit Resina + 30 Discos" |
-| Tipo de produto (léxico odontológico) | "Disco de Lixa Sof-Lex" × "**Tira** de Lixa Sof-Lex" → conflito; "Boticão" = "Fórceps" |
+| Tipo de produto (léxico odontológico) | "Disco de Lixa Sof-Lex" × "**Tira** de Lixa Sof-Lex" → conflito; "Boticão" = "Fórceps"; "Resina Ortodôntica" = "Adesivo Ortodôntico" |
 | Atributos excludentes | infantil × adulto, procedimento × cirúrgica, extra curta × curta × longa, látex × nitrilo, lima **K × H**, broca **FG × CA × PM**, diamantada × carbide, auto × termo × fotopolimerizável, adição × condensação, leve × regular × pesada, lidocaína × articaína, epinefrina × felipressina, seda × nylon, carbamida × hidrogênio. Sem o atributo de um lado, a palavra conta meio ponto |
 | Versões da linha | "Z350 XT" × "Z350 XT **Flow**", "Opus" × "Opus **Bulk Fill**" → conflito |
 | Regras por tipo | agulha: 30G = 0,3 mm (não 30 gramas), 30G × 27G é conflito; lima: 1ª série = Nº 15–40, e Nº25 × série 15–40 é conflito; anestésico: 1:100.000 = 1:100 (abreviação de algumas lojas), 1:50.000 × 1:100.000 é conflito, e com epinefrina = com vasoconstritor; sutura: 4-0 × 5-0 |
@@ -106,15 +106,17 @@ dos dois lados (`ESPECIFICACOES`) são conflito. Quando o nome do concorrente n�
 
 As regras acertam o que alguém já ensinou a elas; em produtos "não óbvios" o candidato certo aparece na
 busca, mas outro fica com a nota maior. A IA de apoio dá a palavra final: depois da busca, os 5 candidatos
-de maior nota de cada loja (inclusive "similares" e abaixo do corte) vão, numa única chamada, para o
-Claude, junto com nome, variação, EAN, embalagem, descrição e preço da Odonto Master. Ele responde, por
+de maior nota de cada loja (inclusive "similares" e abaixo do corte), mais até 3 descartados pela nota que
+tenham a mesma marca e a mesma embalagem (o nome pode enganar as regras: "Resina Ortodôntica" na Surya é o
+"Adesivo Ortodôntico" Transbond XT), vão, numa única chamada, para o Claude, junto com nome, variação, EAN, embalagem, descrição e preço da Odonto Master. Ele responde, por
 loja, qual é o mesmo produto (ou nenhum), com a confiança e um motivo curto:
 
 | Resposta | Na tela |
 |----------|---------|
 | o mesmo que as regras escolheram | selo "Confirmado pela IA" |
 | outro candidato | ele passa a ser a melhor opção, com o selo "Escolhido pela IA" |
-| nenhum confere | a escolha das regras fica, com o aviso "IA não confirmou" |
+| nenhum confere (confiança alta) | a loja fica sem correspondência; os descartados vão para "Similares", com o aviso "IA não confirmou" |
+| nenhum confere (confiança média) | a escolha das regras fica, com o aviso "IA não confirmou" |
 | confiança baixa | nada muda |
 
 O motivo aparece ao passar o mouse sobre o selo. EAN idêntico dispensa a IA. Se ela falhar (sem resposta

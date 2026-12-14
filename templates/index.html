@@ -919,7 +919,8 @@
                       <div class="state-icon" style="width:48px;height:48px;font-size:1.25rem"><i class="bi bi-search"></i></div>
                       <h3 style="font-size:1rem">Nenhum produto equivalente nesta loja</h3>
                       <p style="font-size:.86rem">
-                        {% if st.similares %}Há itens parecidos de outras marcas logo abaixo.
+                        {% if st.similares and st.similares[0].ia == "rejeitado" %}A IA descartou os candidatos: {{ st.similares[0].ia_motivo }}
+                        {% elif st.similares %}Há itens parecidos logo abaixo.
                         {% elif st.all_produtos %}A busca trouxe produtos, mas nenhum corresponde ao item da Odonto Master.
                         {% else %}A busca não retornou produtos.{% endif %}
                       </p>
@@ -935,7 +936,7 @@
 
                   {% if st.similares %}
                     <details class="fold" {{ 'open' if not bm }}>
-                      <summary><i class="bi bi-intersect"></i>Similares de outras marcas <span class="count">{{ st.similares|length }}</span><i class="bi bi-chevron-down chev"></i></summary>
+                      <summary><i class="bi bi-intersect"></i>Similares <span class="count">{{ st.similares|length }}</span><i class="bi bi-chevron-down chev"></i></summary>
                       <div class="fold-body">
                         <p class="fold-hint">Produtos parecidos, mas de outra marca. Servem de referência e não entram no ranking.</p>
                         <div class="list">
