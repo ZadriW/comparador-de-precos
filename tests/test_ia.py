@@ -51,33 +51,45 @@ class _OM:
 
 
 class _Juiz:
-    """Escolhe pelo nome (ou None) e guarda o que recebeu."""
+    """
+    Escolhe pelo nome (ou None) e guarda o que recebeu. Sem escolha, sugere
+    os ``termos`` da loja (busca de resgate). ``erro_na``: nº da chamada que
+    falha (None = todas, se houver ``erro``).
+    """
 
-    def __init__(self, escolhas=None, confianca="alta", erro=None):
+    def __init__(self, escolhas=None, confianca="alta", erro=None, termos=None, erro_na=None):
         self.escolhas = escolhas or {}
         self.confianca = confianca
         self.erro = erro
+        self.erro_na = erro_na
+        self.termos = termos or {}
         self.recebido = None
         self.chamadas = 0
+        self.historico = []  # (candidatos, termos já buscados) de cada chamada
 
-    def __call__(self, om, candidatos):
+    def __call__(self, om, candidatos, termos=None):
         self.chamadas += 1
         self.recebido = candidatos
-        if self.erro:
+        self.historico.append((candidatos, termos))
+        if self.erro and self.erro_na in (None, self.chamadas):
             raise self.erro
         out = {}
         for loja, itens in candidatos.items():
             alvo = self.escolhas.get(loja)
             idx = next((i for i, c in enumerate(itens) if c.concorrente.nome == alvo), None)
-            out[loja] = ia.Veredito(idx, self.confianca, f"motivo {loja}")
+            sugeridos = tuple(self.termos.get(loja, ())) if idx is None else ()
+            out[loja] = ia.Veredito(idx, self.confianca, f"motivo {loja}", sugeridos)
         return out
 
 
 def _comparador(juiz, lojas=None) -> PriceComparator:
+    """``lojas``: nome → lista de produtos (qualquer termo) ou função(termo)."""
     comp = PriceComparator(juiz=juiz)
     comp._om_scraper = _OM()
     lojas = lojas if lojas is not None else {"Dental Cremer": CREMER}
-    comp._fetchers = {nome: (lambda t, p=prods: list(p)) for nome, prods in lojas.items()}
+    comp._fetchers = {
+        nome: p if callable(p) else (lambda t, p=p: list(p)) for nome, p in lojas.items()
+    }
     return comp
 
 
@@ -131,7 +143,8 @@ class AplicarVereditoTests(unittest.TestCase):
         ).stores["Dental Cremer"]
         skus = [i.concorrente.sku for i in juiz.recebido["Dental Cremer"]]
         self.assertIn("d1", skus)
-        self.assertNotIn("d2", skus)  # outra marca com nota baixa não ocupa vaga
+        self.assertIn("d2", skus)  # outra marca com nota baixa também vai, depois
+        self.assertLess(skus.index("d1"), skus.index("d2"))
         self.assertEqual(st.best_match.concorrente.sku, "d1")
         self.assertEqual(st.best_match.ia, "escolhido")
 
@@ -178,15 +191,15 @@ class AplicarVereditoTests(unittest.TestCase):
         self.assertEqual(set(juiz.recebido), {"Dental Cremer"})
         self.assertIsNone(r.stores["Dental Shop"].best_match.ia)
 
-    def test_candidatos_no_maximo_oito_mesma_marca_primeiro(self):
+    def test_candidatos_no_maximo_trinta_mesma_marca_primeiro(self):
         muitos = CREMER + [
-            _prod(f"Sonda Exploradora Nº 5 Modelo {i} - Ice", f"x{i}", 13.0) for i in range(6)
+            _prod(f"Sonda Exploradora Nº 5 Modelo {i} - Ice", f"x{i}", 13.0) for i in range(28)
         ] + [replace(_prod("Sonda Exploradora Nº 5 - Golgran", "g1", 13.0), marca="Golgran")]
         juiz = _Juiz({})
         _comparador(juiz, {"Dental Cremer": muitos}).compare_by_sku("143026")
         itens = juiz.recebido["Dental Cremer"]
-        self.assertEqual(len(itens), 8)
-        self.assertNotIn("g1", [i.concorrente.sku for i in itens])  # 9 da mesma marca
+        self.assertEqual(len(itens), 30)
+        self.assertNotIn("g1", [i.concorrente.sku for i in itens])  # 31 da mesma marca
         notas = [i.relevance_score for i in itens]
         self.assertEqual(notas, sorted(notas, reverse=True))
 
@@ -217,6 +230,135 @@ class AplicarVereditoTests(unittest.TestCase):
         self.assertEqual(set(juiz.recebido), {"Dental Cremer"})
 
 
+# Produto que só a busca de resgate acha (nome que as regras não geram)
+RESGATE = _prod("Explorador Odontológico Nº 5 - Ice", "r1", 13.0)
+TERMO_IA = "explorador odontologico"
+
+
+def _loja(por_termo: dict, padrao=CREMER, chamados: list = None):
+    """fetch que devolve produtos conforme o termo (e registra os termos)."""
+    def fetch(termo):
+        if chamados is not None:
+            chamados.append(termo)
+        if termo in por_termo and isinstance(por_termo[termo], Exception):
+            raise por_termo[termo]
+        return list(por_termo.get(termo, padrao))
+    return fetch
+
+
+class BuscaCompletaTests(unittest.TestCase):
+    def test_com_ia_roda_todos_os_termos_mesmo_com_exato(self):
+        sem_ia, com_ia = [], []
+        _comparador(None, {"Dental Cremer": _loja({}, chamados=sem_ia)}).compare_by_sku("143026")
+        juiz = _Juiz({"Dental Cremer": "Sonda Exploradora Nº 5 - Ice"})
+        _comparador(juiz, {"Dental Cremer": _loja({}, chamados=com_ia)}).compare_by_sku("143026")
+        self.assertEqual(len(sem_ia), 1)  # o 1º termo já deu "exato"
+        self.assertGreater(len(com_ia), 1)
+
+    def test_outra_marca_com_nota_baixa_chega_a_ia_e_pode_ser_escolhida(self):
+        # a loja informa a distribuidora como marca e outro nome: nota 0 e só
+        # em "Todos os produtos" (antes ficava de fora da IA)
+        certo = replace(_prod("Instrumento Clinico Duplo Ponta - Golgran", "g1", 13.0), marca="Golgran")
+        juiz = _Juiz({"Dental Cremer": certo.nome})
+        st = _comparador(juiz, {"Dental Cremer": CREMER + [certo]}).compare_by_sku(
+            "143026"
+        ).stores["Dental Cremer"]
+        enviado = next(i for i in juiz.recebido["Dental Cremer"] if i.concorrente.sku == "g1")
+        self.assertLess(enviado.relevance_score, 0.25)
+        self.assertIs(enviado.brand_match, False)
+        self.assertEqual(st.best_match.concorrente.sku, "g1")
+        self.assertEqual(st.best_match.ia, "escolhido")
+
+
+class ResgateTests(unittest.TestCase):
+    def test_ia_sugere_termo_e_o_resgate_acha_o_produto(self):
+        juiz = _Juiz({"Dental Cremer": RESGATE.nome}, termos={"Dental Cremer": [TERMO_IA]})
+        loja = _loja({TERMO_IA: CREMER + [RESGATE]})
+        r = _comparador(juiz, {"Dental Cremer": loja}).compare_by_sku("143026")
+        st = r.stores["Dental Cremer"]
+        self.assertEqual(juiz.chamadas, 2)
+        # 2ª chamada: só o produto novo, e com o termo sugerido entre os já buscados
+        candidatos, termos = juiz.historico[1]
+        self.assertEqual([i.concorrente.sku for i in candidatos["Dental Cremer"]], ["r1"])
+        self.assertIn(TERMO_IA, termos["Dental Cremer"])
+        self.assertEqual(st.best_match.concorrente.sku, "r1")
+        self.assertEqual(st.best_match.ia, "escolhido")
+        self.assertIn("busca extra", st.best_match.ia_motivo)
+        self.assertIn(TERMO_IA, st.termos_usados)
+        self.assertIn("r1", [p.sku for p in st.all_produtos])
+        self.assertEqual(st.total, 4)
+        self.assertIsNone(r.ia_erro)
+        # a escolha das regras, que a IA rejeitou, continua marcada
+        self.assertEqual(st.similares[0].ia, "rejeitado")
+
+    def test_resgate_sem_produto_novo_deixa_a_loja_como_no_1o_veredito(self):
+        juiz = _Juiz({}, termos={"Dental Cremer": [TERMO_IA]})
+        st = _comparador(juiz, {"Dental Cremer": _loja({})}).compare_by_sku(
+            "143026"
+        ).stores["Dental Cremer"]
+        self.assertEqual(juiz.chamadas, 1)
+        self.assertIsNone(st.best_match)
+        self.assertEqual(st.similares[0].ia, "rejeitado")
+        self.assertIn(TERMO_IA, st.termos_usados)
+
+    def test_loja_sem_nenhum_produto_vai_a_ia_e_e_resgatada(self):
+        juiz = _Juiz({"Dental Cremer": RESGATE.nome}, termos={"Dental Cremer": [TERMO_IA]})
+        loja = _loja({TERMO_IA: [RESGATE]}, padrao=[])
+        st = _comparador(juiz, {"Dental Cremer": loja}).compare_by_sku(
+            "143026"
+        ).stores["Dental Cremer"]
+        self.assertEqual(juiz.historico[0][0], {"Dental Cremer": []})
+        self.assertEqual(st.best_match.concorrente.sku, "r1")
+        self.assertEqual(st.best_match.ia, "escolhido")
+
+    def test_termo_ja_buscado_nao_gera_nova_busca(self):
+        from matching import build_queries
+
+        ja_usado = build_queries(OM.name, OM.brand)[0].upper()
+        chamados = []
+        juiz = _Juiz({}, termos={"Dental Cremer": [ja_usado]})
+        comp = _comparador(juiz, {"Dental Cremer": _loja({}, chamados=chamados)})
+        comp.compare_by_sku("143026")
+        self.assertNotIn(ja_usado, chamados)
+        self.assertEqual(juiz.chamadas, 1)
+
+    def test_sem_termos_nao_ha_resgate(self):
+        juiz = _Juiz({})
+        _comparador(juiz).compare_by_sku("143026")
+        self.assertEqual(juiz.chamadas, 1)
+
+    def test_falha_no_resgate_nao_vira_erro_da_ia(self):
+        # 2ª chamada da IA falha
+        juiz = _Juiz({"Dental Cremer": RESGATE.nome}, termos={"Dental Cremer": [TERMO_IA]},
+                     erro=ia.IAError("timeout"), erro_na=2)
+        loja = _loja({TERMO_IA: CREMER + [RESGATE]})
+        r = _comparador(juiz, {"Dental Cremer": loja}).compare_by_sku("143026")
+        st = r.stores["Dental Cremer"]
+        self.assertEqual(juiz.chamadas, 2)
+        self.assertIsNone(r.ia_erro)
+        self.assertIsNone(st.best_match)
+        self.assertIn("r1", [p.sku for p in st.all_produtos])
+        # a busca de resgate falha
+        juiz = _Juiz({}, termos={"Dental Cremer": [TERMO_IA]})
+        loja = _loja({TERMO_IA: ScraperError("fora do ar")})
+        r = _comparador(juiz, {"Dental Cremer": loja}).compare_by_sku("143026")
+        self.assertEqual(juiz.chamadas, 1)
+        self.assertIsNone(r.ia_erro)
+        self.assertNotIn(TERMO_IA, r.stores["Dental Cremer"].termos_usados)
+
+    def test_resgate_com_confianca_baixa_nao_muda_nada(self):
+        juiz = _Juiz({"Dental Cremer": RESGATE.nome}, termos={"Dental Cremer": [TERMO_IA]},
+                     confianca="baixa")
+        loja = _loja({TERMO_IA: CREMER + [RESGATE]})
+        st = _comparador(juiz, {"Dental Cremer": loja}).compare_by_sku(
+            "143026"
+        ).stores["Dental Cremer"]
+        # baixa no 1º veredito: a escolha das regras fica; no resgate: nada entra
+        self.assertEqual(juiz.chamadas, 2)
+        self.assertEqual(st.best_match.concorrente.sku, "c1")
+        self.assertIsNone(st.best_match.ia)
+
+
 class PromptTests(unittest.TestCase):
     def test_prompt_traz_produto_e_candidatos_numerados(self):
         juiz = _Juiz({})
@@ -228,6 +370,14 @@ class PromptTests(unittest.TestCase):
         self.assertIn("[0] Sonda Exploradora Nº 5 - Ice", prompt)
         self.assertIn("[2] ", prompt)
         self.assertIn("R$ 13.50", prompt)
+
+    def test_prompt_traz_termos_buscados_e_loja_vazia(self):
+        prompt = ia.montar_prompt(
+            OM, {"Dental Cremer": [], "Dental Speed": []},
+            {"Dental Cremer": ["Sonda Exploradora", "Sonda Exploradora ICE"]},
+        )
+        self.assertIn("Termos já buscados: Sonda Exploradora; Sonda Exploradora ICE", prompt)
+        self.assertEqual(prompt.count("(nenhum produto encontrado)"), 2)
 
 
 class LerRespostaTests(unittest.TestCase):
@@ -247,6 +397,19 @@ class LerRespostaTests(unittest.TestCase):
                             "confianca": "media", "motivo": "nenhum"}]}
         v = ia.ler_resposta(self._saida(result=json.dumps(dados)), self.CAND)
         self.assertIsNone(v["Dental Cremer"].escolha)
+
+    def test_termos_limpos_e_no_maximo_tres(self):
+        dados = {"lojas": [{"loja": "Dental Cremer", "escolha": None, "confianca": "alta",
+                            "motivo": "", "termos": [" Explorador  Duplo ", "", "explorador duplo",
+                                                     "Sonda 5", "Sonda Ice", "Sonda nº5"]}]}
+        v = ia.ler_resposta(self._saida(structured_output=dados), self.CAND)
+        self.assertEqual(v["Dental Cremer"].termos, ("Explorador Duplo", "Sonda 5", "Sonda Ice"))
+
+    def test_sem_termos_na_resposta(self):
+        dados = {"lojas": [{"loja": "Dental Cremer", "escolha": 0,
+                            "confianca": "alta", "motivo": ""}]}
+        v = ia.ler_resposta(self._saida(structured_output=dados), self.CAND)
+        self.assertEqual(v["Dental Cremer"].termos, ())
 
     def test_confianca_desconhecida_vira_baixa(self):
         dados = {"lojas": [{"loja": "Dental Cremer", "escolha": 0,

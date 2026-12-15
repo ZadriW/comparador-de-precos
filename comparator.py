@@ -12,8 +12,9 @@ Fluxo principal:
        - Surya Dental   (Adobe Commerce GraphQL)
        - Dental Paiva   (SmartHint)
      Em cada loja a busca é em cascata: se o primeiro termo não trouxer um
-     produto "exato", tenta o próximo. Nas lojas que buscam por EAN, o EAN da
-     Odonto Master é o primeiro termo.
+     produto "exato", tenta o próximo (com a IA de apoio ligada, roda todos os
+     termos). Nas lojas que buscam por EAN, o EAN da Odonto Master é o
+     primeiro termo.
   4. Pontua cada produto (matching.score, com o nome + variação da Odonto
      Master) e confere a embalagem pela descrição (matching.score_package:
      kit × unidade, 1 × 2 seringas). EAN idêntico = exato; EAN válido e
@@ -21,6 +22,8 @@ Fluxo principal:
   5. Separa itens da mesma marca (matches) dos de outra marca (similares),
      escolhe o melhor par de cada loja (_rank_items) e retorna um
      ComparisonResult.
+  6. Com a IA de apoio: ela vê o que a busca trouxe e dá a palavra final; nas
+     lojas em que nada confere, busca os termos que ela sugerir (_resgatar).
 
 Os resultados de cada busca (loja + termo) ficam 15 min em cache.
 
@@ -50,6 +53,7 @@ from matching import (
     PackageInfo,
     ProductSignature,
     build_queries,
+    normalize,
     normalize_gtin,
     package_with_name,
     parse_name,
@@ -107,7 +111,8 @@ _EAN_SEARCH_STORES = frozenset({"Dental Shop"})
 _EAN_MISMATCH_CAP = round(EXACT_THRESHOLD - 0.01, 3)
 
 # Candidatos de cada loja enviados à IA de apoio (_candidatos_ia)
-_IA_CANDIDATOS = 8
+_IA_CANDIDATOS = 30
+_RESGATE_MOTIVO = " (achado na busca extra da IA)"
 
 
 # ---------------------------------------------------------------------------
@@ -391,16 +396,16 @@ def _candidatos_ia(
     itens: list[ComparisonItem], best: Optional[ComparisonItem]
 ) -> list[ComparisonItem]:
     """
-    Candidatos enviados à IA. A nota de nome não decide quem ela vê: os da
-    mesma marca (ou marca desconhecida) vêm primeiro, qualquer que seja a
-    nota ("Sugador Plastico Endo" da SSPlus não perde a vaga para cinco
-    "Sugador Endodôntico" de outras marcas), e outras marcas só completam as
-    vagas. A melhor opção das regras sempre vai: um "nenhum confere" da IA
-    precisa tê-la visto.
+    Candidatos enviados à IA: tudo o que a busca trouxe, até _IA_CANDIDATOS.
+    A nota de nome não decide quem ela vê: os da mesma marca (ou marca
+    desconhecida) vêm primeiro, qualquer que seja a nota ("Sugador Plastico
+    Endo" da SSPlus não perde a vaga para cinco "Sugador Endodôntico" de
+    outras marcas), e outras marcas, mesmo com nota baixa (a marca da loja
+    pode ser a distribuidora), completam as vagas. A melhor opção das regras
+    sempre vai: um "nenhum confere" da IA precisa tê-la visto.
     """
     pool = sorted(
-        (i for i in itens if i.brand_match is not False or i.relevance_score >= _PRICE_PICK_FLOOR),
-        key=lambda i: (i.brand_match is False, -i.relevance_score),
+        itens, key=lambda i: (i.brand_match is False, -i.relevance_score)
     )[:_IA_CANDIDATOS]
     if best and all(i.concorrente is not best.concorrente for i in pool):
         pool = [best] + pool[: _IA_CANDIDATOS - 1]
@@ -703,6 +708,8 @@ class PriceComparator:
                     ref_ean,
                     use_cache,
                     ref_pkg,
+                    # com a IA, todos os termos rodam: ela escolhe entre tudo
+                    completa=self._juiz is not None,
                 ): nome
                 for nome, fetch in self._fetchers.items()
             }
@@ -720,12 +727,18 @@ class PriceComparator:
         # Mantém a ordem de exibição fixa
         stores = {n: stores[n] for n in self._fetchers if n in stores}
 
+        def buscar(nome: str, termos: list[str]) -> StoreResult:
+            return self._search_store(
+                nome, self._fetchers[nome], termos, om_product, ref_sig, ref_ean,
+                use_cache, ref_pkg, completa=True,
+            )
+
         return ComparisonResult(
             sku_consultado=sku,
             odonto_master_product=om_product,
             stores=stores,
             search_term_used=queries[0] if queries else "",
-            ia_erro=self._julgar(om_product, stores, use_cache),
+            ia_erro=self._julgar(om_product, stores, use_cache, buscar),
         )
 
     def _julgar(
@@ -733,39 +746,118 @@ class PriceComparator:
         om_product: OdontoMasterProduct,
         stores: dict[str, StoreResult],
         use_cache: bool,
+        buscar: Callable[[str, list[str]], StoreResult],
     ) -> Optional[str]:
         """
-        Pede à IA de apoio o veredito das lojas com candidatos (EAN idêntico
-        dispensa) e o aplica. Devolve o erro da IA, se houver: a comparação
-        segue com a escolha das regras.
+        Pede à IA de apoio o veredito das lojas consultadas (EAN idêntico
+        dispensa; loja sem nenhum produto vai, para ela sugerir termos), o
+        aplica e faz a busca de resgate. Devolve o erro da IA, se houver: a
+        comparação segue com a escolha das regras.
         """
         if not self._juiz:
             return None
         candidatos = {
             nome: st.candidatos
             for nome, st in stores.items()
-            if st.candidatos and not (st.best_match and st.best_match.ean_match)
+            if st.sucesso and not (st.best_match and st.best_match.ean_match)
         }
         if not candidatos:
             return None
+        try:
+            vereditos = self._veredito(om_product, candidatos, stores, use_cache)
+        except Exception as exc:  # a IA nunca derruba a comparação
+            logger.warning("IA de apoio falhou: %s", exc)
+            return str(exc) or exc.__class__.__name__
+        for nome, v in vereditos.items():
+            logger.info("IA → %s: %s (%s) %s %s", nome, v.escolha, v.confianca, v.motivo, v.termos)
+            _aplicar_veredito(stores[nome], v)
+        self._resgatar(om_product, stores, vereditos, use_cache, buscar)
+        return None
+
+    def _veredito(
+        self,
+        om_product: OdontoMasterProduct,
+        candidatos: dict[str, list[ComparisonItem]],
+        stores: dict[str, StoreResult],
+        use_cache: bool,
+    ) -> dict[str, ia.Veredito]:
+        """Chama o juiz (com os termos já buscados), com cache de 15 min."""
         key = ("ia", repr(
             (om_product.sku, [(n, [_product_key(i.concorrente) for i in c])
                               for n, c in candidatos.items()])
         ))
         cached = self._cache.get(key) if use_cache else None
         if cached is not None:
-            vereditos = cached[0]
-        else:
-            try:
-                vereditos = self._juiz(om_product, candidatos)
-            except Exception as exc:  # a IA nunca derruba a comparação
-                logger.warning("IA de apoio falhou: %s", exc)
-                return str(exc) or exc.__class__.__name__
-            self._cache.set(key, [vereditos])
+            return cached[0]
+        termos = {nome: list(stores[nome].termos_usados) for nome in candidatos}
+        vereditos = self._juiz(om_product, candidatos, termos)
+        self._cache.set(key, [vereditos])
+        return vereditos
+
+    def _resgatar(
+        self,
+        om_product: OdontoMasterProduct,
+        stores: dict[str, StoreResult],
+        vereditos: dict[str, ia.Veredito],
+        use_cache: bool,
+        buscar: Callable[[str, list[str]], StoreResult],
+    ) -> None:
+        """
+        Busca de resgate: nas lojas em que a IA não achou o produto, busca os
+        termos que ela sugeriu e pede um 2º veredito só sobre os produtos
+        novos. O escolhido vira a melhor opção; produtos e termos novos
+        entram na loja de qualquer jeito. Falha aqui não muda nada: a loja
+        fica como no 1º veredito.
+        """
+        pedidos: dict[str, list[str]] = {}
         for nome, v in vereditos.items():
-            logger.info("IA → %s: %s (%s) %s", nome, v.escolha, v.confianca, v.motivo)
-            _aplicar_veredito(stores[nome], v)
-        return None
+            if v.escolha is not None:
+                continue
+            usados = {normalize(t) for t in stores[nome].termos_usados}
+            novos = [t for t in v.termos if normalize(t) not in usados]
+            if novos:
+                pedidos[nome] = novos
+        if not pedidos:
+            return
+
+        with ThreadPoolExecutor(max_workers=len(pedidos)) as executor:
+            futuros = {nome: executor.submit(buscar, nome, t) for nome, t in pedidos.items()}
+        candidatos: dict[str, list[ComparisonItem]] = {}
+        for nome, futuro in futuros.items():
+            try:
+                novo = futuro.result()
+            except Exception as exc:
+                logger.warning("Busca de resgate falhou em '%s': %s", nome, exc)
+                continue
+            if not novo.sucesso:
+                continue
+            st = stores[nome]
+            vistos = {_product_key(p) for p in st.all_produtos}
+            st.termos_usados += novo.termos_usados
+            st.all_produtos += [p for p in novo.all_produtos if _product_key(p) not in vistos]
+            st.total = len(st.all_produtos)
+            logger.info("%s → resgate com %s: %d produto(s) novo(s).",
+                        nome, novo.termos_usados, st.total - len(vistos))
+            itens = [i for i in novo.candidatos if _product_key(i.concorrente) not in vistos]
+            if itens:
+                candidatos[nome] = itens
+        if not candidatos:
+            return
+
+        try:
+            vereditos = self._veredito(om_product, candidatos, stores, use_cache)
+        except Exception as exc:  # o resgate é um bônus: falha não vira ia_erro
+            logger.warning("IA de apoio falhou na busca de resgate: %s", exc)
+            return
+        for nome, v in vereditos.items():
+            logger.info("IA (resgate) → %s: %s (%s) %s", nome, v.escolha, v.confianca, v.motivo)
+            if v.escolha is None or v.confianca == "baixa":
+                continue
+            # produto novo: não está em matches nem em similares
+            escolhido = candidatos[nome][v.escolha]
+            stores[nome].matches.insert(
+                0, replace(escolhido, ia="escolhido", ia_motivo=v.motivo + _RESGATE_MOTIVO)
+            )
 
     def search_odonto_master(self, query: str, limit: int = 12) -> list[OdontoMasterProduct]:
         """
@@ -819,7 +911,9 @@ class PriceComparator:
         ref_ean: str = "",
         use_cache: bool = True,
         ref_pkg: Optional[PackageInfo] = None,
+        completa: bool = False,
     ) -> StoreResult:
+        """``completa``: roda todos os termos, mesmo depois de achar um "exato"."""
         produtos: dict[str, DentalCremerProduct] = {}
         scores: dict[str, MatchScore] = {}
         ean_matches: dict[str, Optional[bool]] = {}
@@ -845,7 +939,7 @@ class PriceComparator:
                     ref_sig, ref_ean, prod, ref_pkg
                 )
 
-            if any(
+            if not completa and any(
                 s.value >= EXACT_THRESHOLD and s.brand_match is not False
                 for s in scores.values()
             ):
