@@ -12,11 +12,12 @@ import os
 import sys
 import unittest
 from dataclasses import replace
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import ia  # noqa: E402
-from comparator import PriceComparator  # noqa: E402
+from comparator import ComparisonResult, PriceComparator  # noqa: E402
 from scrapers.base import ScraperError  # noqa: E402
 from scrapers.dentalcremer import DentalCremerProduct  # noqa: E402
 from scrapers.odontomaster import OdontoMasterProduct  # noqa: E402
@@ -445,6 +446,228 @@ class AvaliarTests(unittest.TestCase):
         rejeitado = _comparador(_Juiz({})).compare_by_sku("143026").stores["Dental Cremer"]
         self.assertTrue(acertou(rejeitado, None)[0])
         self.assertFalse(acertou(rejeitado, "c1")[0])
+
+
+# ── Gemini e seletor de IA ────────────────────────────────────────────────
+
+CHAVE = {"GEMINI_API_KEY": "chave-teste"}
+
+
+def _resp(status=200, corpo=None, texto=""):
+    r = mock.Mock(status_code=status, text=texto)
+    r.json.return_value = corpo if corpo is not None else {}
+    return r
+
+
+def _gemini(resposta: dict, fim="STOP", pensamento=False) -> dict:
+    partes = [{"text": "pensando…", "thought": True}] if pensamento else []
+    partes.append({"text": json.dumps(resposta)})
+    return {"candidates": [{"content": {"parts": partes}, "finishReason": fim}]}
+
+
+UMA_LOJA = {"lojas": [{"loja": "Dental Cremer", "escolha": 1, "confianca": "alta",
+                       "motivo": "mesma numeração", "termos": []}]}
+
+
+class GeminiTests(unittest.TestCase):
+    CAND = {"Dental Cremer": [object(), object()]}
+
+    @mock.patch.dict(os.environ, CHAVE)
+    @mock.patch("ia.requests.post")
+    def test_pedido_com_schema_e_chave_so_no_header(self, post):
+        post.return_value = _resp(corpo=_gemini(UMA_LOJA))
+        ia._chamar_gemini("o prompt")
+        url = post.call_args.args[0]
+        kw = post.call_args.kwargs
+        self.assertIn(ia.GEMINI_MODELO, url)
+        self.assertNotIn("chave-teste", url)
+        self.assertEqual(kw["headers"], {"x-goog-api-key": "chave-teste"})
+        self.assertEqual(kw["json"]["systemInstruction"]["parts"][0]["text"], ia.SISTEMA)
+        self.assertEqual(kw["json"]["contents"][0]["parts"][0]["text"], "o prompt")
+        gc = kw["json"]["generationConfig"]
+        self.assertEqual(gc["responseMimeType"], "application/json")
+        self.assertEqual(gc["responseJsonSchema"], ia.SCHEMA)
+
+    @mock.patch.dict(os.environ, CHAVE)
+    @mock.patch("ia.requests.post")
+    def test_erros_http_viram_mensagens_claras(self, post):
+        import requests
+
+        for resposta, trecho in (
+            (_resp(429), "cota gratuita"),
+            (_resp(403), "chave do Gemini"),
+            (_resp(500, texto="falha interna"), "HTTP 500"),
+        ):
+            post.return_value = resposta
+            with self.assertRaisesRegex(ia.IAError, trecho):
+                ia._chamar_gemini("p")
+        post.side_effect = requests.Timeout()
+        with self.assertRaisesRegex(ia.IAError, "não respondeu"):
+            ia._chamar_gemini("p")
+
+    @mock.patch.dict(os.environ, CHAVE)
+    @mock.patch("ia.time.sleep")
+    @mock.patch("ia.requests.post")
+    def test_sobrecarga_tenta_de_novo_uma_vez(self, post, _sleep):
+        post.side_effect = [_resp(503), _resp(corpo=_gemini(UMA_LOJA))]
+        self.assertIn("candidates", ia._chamar_gemini("p"))
+        post.side_effect = [_resp(503), _resp(503)]
+        with self.assertRaisesRegex(ia.IAError, "sobrecarregado"):
+            ia._chamar_gemini("p")
+        self.assertEqual(post.call_count, 4)
+
+    @mock.patch.dict(os.environ, {"GEMINI_API_KEY": ""})
+    def test_sem_chave(self):
+        with self.assertRaisesRegex(ia.IAError, "GEMINI_API_KEY"):
+            ia._chamar_gemini("p")
+
+    def test_le_resposta_e_ignora_pensamento(self):
+        v = ia.ler_resposta_gemini(_gemini(UMA_LOJA, pensamento=True), self.CAND)
+        self.assertEqual(v["Dental Cremer"], ia.Veredito(1, "alta", "mesma numeração"))
+
+    def test_resposta_invalida(self):
+        casos = [
+            {"promptFeedback": {"blockReason": "SAFETY"}},
+            {"candidates": []},
+            _gemini(UMA_LOJA, fim="MAX_TOKENS"),
+            {"candidates": [{"content": {"parts": [{"text": "sem json"}]}, "finishReason": "STOP"}]},
+            _gemini({"lojas": [{"loja": "Loja X", "escolha": 0, "confianca": "alta", "motivo": ""}]}),
+            _gemini({"lojas": [{"loja": "Dental Cremer", "escolha": 5, "confianca": "alta", "motivo": ""}]}),
+        ]
+        for dados in casos:
+            with self.assertRaises(ia.IAError):
+                ia.ler_resposta_gemini(dados, self.CAND)
+
+    @mock.patch.dict(os.environ, CHAVE)
+    @mock.patch("ia.requests.post")
+    def test_julgar_gemini_ponta_a_ponta(self, post):
+        resposta = {"lojas": [{"loja": "Dental Cremer", "escolha": None, "confianca": "alta",
+                               "motivo": "nenhum", "termos": ["Explorador Nº5"]}]}
+        post.return_value = _resp(corpo=_gemini(resposta))
+        juiz = _Juiz({})
+        _comparador(juiz).compare_by_sku("143026")
+        v = ia.julgar_gemini(OM, juiz.recebido, {"Dental Cremer": ["Sonda Exploradora"]})
+        self.assertEqual(v["Dental Cremer"].termos, ("Explorador Nº5",))
+        prompt = post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"]
+        self.assertIn("Termos já buscados: Sonda Exploradora", prompt)
+
+
+class ProvedoresTests(unittest.TestCase):
+    def _env(self, chave="", cli=True, comparador_ia=None):
+        env = {"GEMINI_API_KEY": chave}
+        if comparador_ia is not None:
+            env["COMPARADOR_IA"] = comparador_ia
+        patches = [
+            mock.patch.dict(os.environ, env),
+            mock.patch("ia.shutil.which", return_value="claude.exe" if cli else None),
+        ]
+        if comparador_ia is None:
+            patches.append(mock.patch.dict(os.environ, {"COMPARADOR_IA": ""}))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_disponiveis(self):
+        self._env(chave="", cli=False)
+        motivos = ia.disponiveis()
+        self.assertIn("Claude Code", motivos["claude"])
+        self.assertIn("GEMINI_API_KEY", motivos["gemini"])
+
+    def test_padrao_prefere_gemini_depois_claude(self):
+        self._env(chave="k", cli=True)
+        self.assertEqual(ia.padrao(), "gemini")
+
+    def test_padrao_claude_sem_chave_e_desligada_sem_nada(self):
+        self._env(chave="", cli=True)
+        self.assertEqual(ia.padrao(), "claude")
+        with mock.patch("ia.shutil.which", return_value=None):
+            self.assertEqual(ia.padrao(), ia.DESLIGADA)
+
+    def test_comparador_ia_cli_continua_valendo(self):
+        self._env(chave="k", cli=True, comparador_ia="cli")
+        self.assertEqual(ia.padrao(), "claude")
+
+    def test_escolher_valida_o_pedido_do_navegador(self):
+        self._env(chave="", cli=True)
+        self.assertEqual(ia.escolher("claude"), "claude")
+        self.assertEqual(ia.escolher("off"), ia.DESLIGADA)
+        self.assertEqual(ia.escolher("gemini"), "claude")  # sem chave: cai no padrão
+        self.assertEqual(ia.escolher("<script>"), "claude")
+        self.assertEqual(ia.escolher(None), "claude")
+        self.assertIs(ia.juiz("gemini"), ia.julgar_gemini)
+        self.assertIsNone(ia.juiz(ia.DESLIGADA))
+
+
+class JuizPorComparacaoTests(unittest.TestCase):
+    def test_juiz_da_chamada_nao_altera_o_do_construtor(self):
+        padrao, outro = _Juiz({}), _Juiz({"Dental Cremer": "Sonda Exploradora Nº 5 - Ice"})
+        comp = _comparador(padrao)
+        st = comp.compare_by_sku("143026", juiz=outro).stores["Dental Cremer"]
+        self.assertEqual(st.best_match.ia, "confirmado")
+        self.assertEqual((padrao.chamadas, outro.chamadas), (0, 1))
+        self.assertIs(comp._juiz, padrao)
+
+    def test_juiz_none_desliga_a_ia_na_chamada(self):
+        juiz = _Juiz({})
+        r = _comparador(juiz).compare_by_sku("143026", juiz=None)
+        self.assertEqual(juiz.chamadas, 0)
+        self.assertIsNone(r.ia_provedor)
+        self.assertEqual(r.stores["Dental Cremer"].best_match.concorrente.sku, "c1")
+
+    def test_cache_do_veredito_separado_por_provedor(self):
+        class _Outro(_Juiz):
+            pass
+
+        a, b = _Juiz({}), _Outro({})
+        comp = _comparador(None)
+        for _ in range(2):
+            comp.compare_by_sku("143026", juiz=a)
+            comp.compare_by_sku("143026", juiz=b)
+        self.assertEqual((a.chamadas, b.chamadas), (1, 1))
+
+    def test_nome_do_provedor_no_resultado(self):
+        juiz = _Juiz({})
+        with mock.patch.dict(ia.PROVEDORES, {"gemini": ("Gemini", juiz)}):
+            r = _comparador(None).compare_by_sku("143026", juiz=juiz)
+        self.assertEqual(r.ia_provedor, "Gemini")
+        self.assertEqual(r.to_dict()["ia_provedor"], "Gemini")
+        self.assertEqual(_comparador(None).compare_by_sku("143026", juiz=_Juiz({})).ia_provedor, "IA")
+
+
+class SeletorNaTelaTests(unittest.TestCase):
+    def setUp(self):
+        import app as app_mod
+
+        self.app_mod = app_mod
+        self.client = app_mod.app.test_client()
+        self.recebido = []
+
+        def falso(sku, use_cache=True, juiz=None):
+            self.recebido.append(juiz)
+            return ComparisonResult(sku_consultado=sku, odonto_master_product=None, error="x")
+
+        for p in (
+            mock.patch.object(app_mod._comparator, "compare_by_sku", side_effect=falso),
+            mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k", "COMPARADOR_IA": ""}),
+            mock.patch("ia.shutil.which", return_value=None),  # sem Claude Code
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_cookie_e_parametro_escolhem_a_ia(self):
+        self.client.set_cookie("ia", "off")
+        self.client.get("/api/compare?sku=1")
+        self.client.get("/api/compare?sku=1&ia=gemini")
+        self.client.set_cookie("ia", "claude")  # indisponível aqui → padrão (Gemini)
+        self.client.get("/compare?sku=1")
+        self.assertEqual(self.recebido, [None, ia.julgar_gemini, ia.julgar_gemini])
+
+    def test_pagina_mostra_o_seletor(self):
+        self.client.set_cookie("ia", "gemini")
+        html = self.client.get("/").get_data(as_text=True)
+        self.assertIn('class="ia-switch"', html)
+        self.assertRegex(html, r'data-ia="gemini" aria-pressed="true"')
+        self.assertRegex(html, r'data-ia="claude" aria-pressed="false"\s+disabled')
 
 
 if __name__ == "__main__":

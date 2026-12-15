@@ -120,10 +120,10 @@ loja, qual é o mesmo produto (ou nenhum), com a confiança e um motivo curto:
 
 | Resposta | Na tela |
 |----------|---------|
-| o mesmo que as regras escolheram | selo "Confirmado pela IA" |
-| outro candidato | ele passa a ser a melhor opção, com o selo "Escolhido pela IA" |
-| nenhum confere (confiança alta) | a loja fica sem correspondência; os descartados vão para "Similares", com o aviso "IA não confirmou" |
-| nenhum confere (confiança média) | a escolha das regras fica, com o aviso "IA não confirmou" |
+| o mesmo que as regras escolheram | selo "Confirmado pelo Claude" / "pelo Gemini" |
+| outro candidato | ele passa a ser a melhor opção, com o selo "Escolhido pelo Claude" / "pelo Gemini" |
+| nenhum confere (confiança alta) | a loja fica sem correspondência; os descartados vão para "Similares", com o aviso "Claude/Gemini não confirmou" |
+| nenhum confere (confiança média) | a escolha das regras fica, com o aviso "Claude/Gemini não confirmou" |
 | confiança baixa | nada muda |
 
 **Busca de resgate**: quando a IA diz que nada confere numa loja (inclusive loja em que a busca não trouxe
@@ -135,23 +135,41 @@ usados e os produtos novos em "Todos os produtos encontrados". No máximo 2 cham
 no resgate não muda nada.
 
 O motivo aparece ao passar o mouse sobre o selo. EAN idêntico dispensa a IA. Se ela falhar (sem resposta
-em 150 s, formato inválido), a comparação segue com as regras e a tela avisa "IA indisponível". O veredito
+em 150 s no Claude ou 90 s no Gemini, Gemini sobrecarregado mesmo após uma 2ª tentativa, cota esgotada,
+formato inválido), a comparação segue com as regras e a tela avisa "Gemini
+indisponível (motivo)" ou "Claude indisponível (motivo)". O veredito
 fica 15 min em cache, como as buscas. Com a IA, a comparação fica mais lenta (todos os termos, prompt maior
 e, às vezes, a busca de resgate): ~20 s no SKU 143026.
 
-**Por enquanto só local**: a IA liga com `COMPARADOR_IA=cli` e chama o Claude Code em modo headless
-(`claude -p`, sem ferramentas, hooks nem plugins), usando o login do Claude Code da máquina. Sem a variável
-(como na Vercel), nada muda. Para usar a API, troque só `ia._chamar_cli`.
+**Dois provedores, escolhidos na tela.** No topo da página, o seletor **IA: Claude | Gemini | Desligada**
+vale para o navegador (cookie `ia`, guardado por 1 ano); ao trocar numa comparação, ela é refeita (as
+buscas vêm do cache, só a IA julga de novo). Opção indisponível aparece desativada, com o motivo. Os dois
+recebem o mesmo prompt e respondem no mesmo formato (`ia.PROVEDORES`):
+
+| Provedor | Como chama | Onde funciona | Requisito |
+|---|---|---|---|
+| Claude | Claude Code em modo headless (`claude -p`, sem ferramentas, hooks nem plugins) | só local | Claude Code instalado e logado na conta **de quem usa a máquina** |
+| Gemini | API do Google, `generateContent` com resposta em JSON (`requests`, sem SDK) | local e Vercel | variável `GEMINI_API_KEY` |
+
+Sem escolha no navegador, vale `COMPARADOR_IA` (`cli`/`claude`, `gemini`, `off`); sem ela, o Gemini (se
+houver chave), senão o Claude (se houver o Claude Code), senão desligada. A API também aceita `?ia=`.
+
+**Chave do Gemini**: crie em https://aistudio.google.com (botão "Get API key") e defina `GEMINI_API_KEY`
+na máquina e, para a Vercel, em Settings → Environment Variables. O plano gratuito tem cota diária (cada
+comparação faz 1 ou 2 chamadas de ~20–30 mil tokens); esgotada, a tela avisa e as regras seguem. No plano
+gratuito o Google pode usar o que é enviado para melhorar os produtos dele: aqui são só dados públicos das
+lojas. `GEMINI_MODELO` troca o modelo (padrão `gemini-flash-latest`, o Flash mais recente).
 
 ```bash
-# PowerShell: $env:COMPARADOR_IA = "cli"; python app.py
-COMPARADOR_IA=cli python app.py
-COMPARADOR_IA=cli python comparator.py 121580
+# PowerShell: $env:GEMINI_API_KEY = "…"; python app.py
+GEMINI_API_KEY=… python app.py
+COMPARADOR_IA=cli python comparator.py 121580   # linha de comando, com o Claude
 ```
 
 **Medir o acerto**: `data/gabarito.json` guarda, por SKU da Odonto Master, o SKU certo em cada loja
-(`null` = a loja não vende). `python avaliar.py` compara cada SKU só com as regras e com regras + IA e
-mostra os acertos por loja (`--sem-ia` roda só as regras). Cada produto que a chefa vir errado entra no
+(`null` = a loja não vende). `python avaliar.py` compara cada SKU só com as regras e com regras + cada
+IA disponível (Claude e Gemini) e mostra os acertos por loja (`--ia gemini` roda uma IA só; `--sem-ia`,
+só as regras). Cada produto que a chefa vir errado entra no
 gabarito.
 
 ### Testes
@@ -336,4 +354,7 @@ template `templates/index.html` só apresenta os dados.
 | Variável | Padrão | Descrição |
 |----------|--------|-----------|
 | `PORT` | `5000` | Porta do servidor Flask |
+| `GEMINI_API_KEY` | — | Chave da API do Gemini (liga o Gemini no seletor) |
+| `GEMINI_MODELO` | `gemini-flash-latest` | Modelo do Gemini |
+| `COMPARADOR_IA` | — | IA padrão quando o navegador não escolheu: `cli`/`claude`, `gemini` ou `off` |
 | `FLASK_DEBUG` | `1` | Modo debug (use 0 fora da sua máquina: o debugger do Flask permite executar código) |

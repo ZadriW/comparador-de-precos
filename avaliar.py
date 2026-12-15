@@ -5,10 +5,12 @@ Taxa de acerto do comparador contra o gabarito (data/gabarito.json):
 
 null = a loja não vende esse produto (acerto quando não há melhor opção ou a
 IA não a confirmou). Cada SKU é comparado só com as regras e depois com
-regras + IA (claude -p); a segunda rodada reaproveita as buscas da primeira.
+regras + cada IA disponível (Claude: claude -p; Gemini: GEMINI_API_KEY); as
+rodadas reaproveitam as buscas da primeira.
 
-Uso:  python avaliar.py            (regras × regras + IA)
-      python avaliar.py --sem-ia   (só regras)
+Uso:  python avaliar.py              (regras × Claude × Gemini, os disponíveis)
+      python avaliar.py --ia gemini  (regras × uma IA só)
+      python avaliar.py --sem-ia     (só regras)
 """
 
 from __future__ import annotations
@@ -42,15 +44,22 @@ def main() -> None:
     with open(GABARITO, encoding="utf-8") as f:
         gabarito: dict[str, dict[str, Optional[str]]] = json.load(f)
 
-    rodadas = [("regras", None)] + ([] if "--sem-ia" in sys.argv else [("regras+IA", ia.julgar)])
+    rodadas = [("regras", None)]
+    if "--sem-ia" not in sys.argv:
+        so = sys.argv[sys.argv.index("--ia") + 1] if "--ia" in sys.argv[:-1] else None
+        motivos = ia.disponiveis()
+        for p, (rotulo, juiz) in ia.PROVEDORES.items():
+            if so in (None, p) and not motivos[p]:
+                rodadas.append((f"+{rotulo}", juiz))
+            elif so == p:
+                sys.exit(f"{rotulo} indisponível: {motivos[p]}")
     comp = PriceComparator()
     total: dict[str, Counter] = {nome: Counter() for nome, _ in rodadas}
     por_loja: dict[str, dict[str, Counter]] = {nome: {} for nome, _ in rodadas}
 
     for sku, lojas in gabarito.items():
         for nome, juiz in rodadas:
-            comp._juiz = juiz
-            result = comp.compare_by_sku(sku)
+            result = comp.compare_by_sku(sku, juiz=juiz)
             if result.error:
                 print(f"[{sku}] {nome}: {result.error}")
                 continue

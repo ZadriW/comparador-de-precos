@@ -39,6 +39,7 @@ from flask import (
     url_for,
 )
 
+import ia
 from comparator import ComparisonResult, PriceComparator
 from scrapers.base import ScraperError
 
@@ -63,6 +64,28 @@ _comparator = PriceComparator(relevance_threshold=0.5, max_results=20)
 SEARCH_PAGE_LIMIT = 24     # produtos listados na página de resultados da busca
 SUGGESTION_LIMIT = 6       # sugestões exibidas enquanto o usuário digita
 _SKU_RE = re.compile(r"[A-Za-z0-9._-]{2,30}")
+IA_COOKIE = "ia"  # escolha da IA de apoio, por navegador (seletor da tela)
+
+
+def _ia_da_requisicao() -> str:
+    """Provedor pedido (?ia= ou cookie), validado: inválido/indisponível → padrão."""
+    return ia.escolher(request.args.get("ia") or request.cookies.get(IA_COOKIE))
+
+
+def _juiz_da_requisicao():
+    return ia.juiz(_ia_da_requisicao())
+
+
+@app.context_processor
+def _seletor_ia() -> dict:
+    motivos = ia.disponiveis()
+    return {
+        "ia_atual": _ia_da_requisicao(),
+        "ia_opcoes": [
+            {"valor": p, "rotulo": rotulo, "motivo": motivos[p]}
+            for p, (rotulo, _) in ia.PROVEDORES.items()
+        ] + [{"valor": ia.DESLIGADA, "rotulo": "Desligada", "motivo": ""}],
+    }
 
 
 def _looks_like_sku(text: str) -> bool:
@@ -415,7 +438,9 @@ def compare():
 
     if sku:
         logger.info("Comparação — SKU: %s (cache=%s)", sku, use_cache)
-        return _render_comparison(_comparator.compare_by_sku(sku, use_cache), query or sku)
+        return _render_comparison(
+            _comparator.compare_by_sku(sku, use_cache, _juiz_da_requisicao()), query or sku
+        )
 
     if not query:
         return render_template(
@@ -425,7 +450,7 @@ def compare():
 
     if _looks_like_sku(query):
         logger.info("Busca '%s' parece um SKU — tentando comparação direta.", query)
-        result = _comparator.compare_by_sku(query, use_cache)
+        result = _comparator.compare_by_sku(query, use_cache, _juiz_da_requisicao())
         if result.found_on_odonto_master or result.service_error:
             return _render_comparison(result, query)
 
@@ -487,6 +512,7 @@ def api_compare():
 
     Query params:
         sku (str): SKU do produto na Odonto Master.
+        ia  (str): claude | gemini | off (padrão: cookie do seletor ou ia.padrao()).
 
     Returns:
         JSON com o resultado completo da comparação.
@@ -497,7 +523,9 @@ def api_compare():
         return jsonify({"error": "Parâmetro 'sku' é obrigatório."}), 400
 
     logger.info("API — Comparação para SKU: %s", sku)
-    result = _comparator.compare_by_sku(sku, request.args.get("refresh") != "1")
+    result = _comparator.compare_by_sku(
+        sku, request.args.get("refresh") != "1", _juiz_da_requisicao()
+    )
     return jsonify(result.to_dict()), (503 if result.service_error else 200)
 
 

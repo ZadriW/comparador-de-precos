@@ -93,6 +93,18 @@
     }
     .install-btn:hover { background: #e8eaf8; color: var(--brand); }
     .install-btn[hidden] { display: none; }
+    /* Seletor da IA de apoio (cookie "ia", lido pelo servidor) */
+    .ia-switch { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
+      padding: 3px; border-radius: 999px; background: rgba(255,255,255,.1); }
+    .ia-switch .label { font-size: .75rem; opacity: .75; margin: 0 6px 0 8px; display: inline-flex; gap: 5px; }
+    .ia-switch button {
+      font: inherit; font-size: .76rem; font-weight: 600; padding: 4px 11px; border-radius: 999px;
+      border: 0; background: transparent; color: rgba(255,255,255,.88); cursor: pointer;
+    }
+    .ia-switch button:hover:not(:disabled) { background: rgba(255,255,255,.16); }
+    .ia-switch button[aria-pressed="true"] { background: #fff; color: var(--brand); }
+    .ia-switch button:disabled { opacity: .4; cursor: not-allowed; }
+    .ia-switch button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
 
     /* ═══════════════════════ Busca ═══════════════════════ */
     main { padding: 28px 0 56px; }
@@ -538,9 +550,10 @@
 
 {# ── Linha de produto concorrente (outras opções / similares) ── #}
 {% macro ia_chip(m) %}
-  {%- if m.ia == "confirmado" %}<span class="chip good" title="{{ m.ia_motivo }}"><i class="bi bi-stars"></i>Confirmado pela IA</span>
-  {%- elif m.ia == "escolhido" %}<span class="chip good" title="{{ m.ia_motivo }}"><i class="bi bi-stars"></i>Escolhido pela IA</span>
-  {%- elif m.ia == "rejeitado" %}<span class="chip warn" title="{{ m.ia_motivo }}"><i class="bi bi-stars"></i>IA não confirmou</span>
+  {%- set quem = ("pelo " ~ result.ia_provedor) if result and result.ia_provedor and result.ia_provedor != "IA" else "pela IA" %}
+  {%- if m.ia == "confirmado" %}<span class="chip good" title="{{ m.ia_motivo }}"><i class="bi bi-stars"></i>Confirmado {{ quem }}</span>
+  {%- elif m.ia == "escolhido" %}<span class="chip good" title="{{ m.ia_motivo }}"><i class="bi bi-stars"></i>Escolhido {{ quem }}</span>
+  {%- elif m.ia == "rejeitado" %}<span class="chip warn" title="{{ m.ia_motivo }}"><i class="bi bi-stars"></i>{{ result.ia_provedor if result and result.ia_provedor else "IA" }} não confirmou</span>
   {%- endif %}
 {% endmacro %}
 
@@ -594,6 +607,13 @@
           <span class="label">Lojas monitoradas</span>
           {% for name, meta in STORE_META.items() %}
             <span class="store-tag"><span class="dot" style="--c:{{ meta.color }}"></span>{{ name }}</span>
+          {% endfor %}
+        </div>
+        <div class="ia-switch" role="group" aria-label="IA de apoio">
+          <span class="label"><i class="bi bi-stars"></i>IA</span>
+          {% for o in ia_opcoes %}
+            <button type="button" data-ia="{{ o.valor }}" aria-pressed="{{ 'true' if o.valor == ia_atual else 'false' }}"
+              {% if o.motivo %}disabled title="{{ o.rotulo }} indisponível: {{ o.motivo }}"{% else %}title="Usar {{ o.rotulo if o.valor != 'off' else 'só as regras, sem IA' }}"{% endif %}>{{ o.rotulo }}</button>
           {% endfor %}
         </div>
         <a id="installBtn" class="install-btn" href="{{ url_for('desktop_shortcut') }}" hidden>
@@ -684,7 +704,7 @@
 
           {% if result.ia_erro %}
           <div class="alert-soft warn" title="{{ result.ia_erro }}">
-            <i class="bi bi-stars"></i><span>IA indisponível: a escolha foi feita pelas regras.</span>
+            <i class="bi bi-stars"></i><span>{{ result.ia_provedor or "IA" }} indisponível ({{ result.ia_erro }}): a escolha foi feita pelas regras.</span>
           </div>
           {% endif %}
 
@@ -1132,6 +1152,20 @@
       loading.classList.add("active");
     }
     window.addEventListener("pageshow", () => loading.classList.remove("active"));
+
+    /* ── Seletor da IA: cookie lido pelo servidor; na comparação, refaz o veredito ── */
+    document.querySelectorAll(".ia-switch button").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (btn.getAttribute("aria-pressed") === "true") return;
+        document.cookie = `ia=${btn.dataset.ia}; path=/; max-age=31536000; SameSite=Lax`;
+        document.querySelectorAll(".ia-switch button").forEach((b) =>
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false"));
+        if (location.pathname === "/compare" && new URLSearchParams(location.search).has("sku")) {
+          showLoading("compare");
+          location.reload();  // as buscas vêm do cache; só a IA julga de novo
+        }
+      });
+    });
 
     function goCompare(url) {
       hideSuggestions();

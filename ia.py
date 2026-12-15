@@ -1,27 +1,38 @@
 """
-IA de apoio: o Claude escolhe, entre os produtos que a busca trouxe de cada
+IA de apoio: o modelo escolhe, entre os produtos que a busca trouxe de cada
 loja, o mesmo produto da Odonto Master (ou nenhum). Quando nenhum confere, ele
 sugere termos novos para uma busca de resgate (comparator._resgatar).
 
 As regras (matching.py) ordenam e mandam até 30 candidatos por loja; a
-resposta vem num JSON validado por schema. Liga com COMPARADOR_IA=cli, que
-chama o Claude Code em modo headless (`claude -p`), só para teste local.
-Para usar a API, troque apenas _chamar_cli (o resto não muda).
+resposta vem num JSON validado por schema. Dois provedores, com o mesmo
+prompt e o mesmo formato (PROVEDORES):
+  - claude: Claude Code em modo headless (`claude -p`), só local;
+  - gemini: API do Google (GEMINI_API_KEY), local e na Vercel.
+A escolha é por navegador (seletor da tela, app.py); o padrão vem de padrao().
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
+
+import requests
 
 if TYPE_CHECKING:
     from comparator import ComparisonItem
     from scrapers.odontomaster import OdontoMasterProduct
 
 MODELO = "sonnet"
+# Alias do Google para o Flash mais recente; GEMINI_MODELO fixa uma versão
+GEMINI_MODELO = os.environ.get("GEMINI_MODELO", "gemini-flash-latest")
+_GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent"
+GEMINI_TIMEOUT = 90  # segundos: saudável, o Flash responde bem antes; não prende a tela
+_GEMINI_ESPERA_503 = 3  # segundos antes da 2ª tentativa quando o Google está sobrecarregado
 TIMEOUT = 150  # segundos (até 30 candidatos por loja)
 MAX_TERMOS = 3
 _CONFIANCAS = ("alta", "media", "baixa")
@@ -149,7 +160,30 @@ def ler_resposta(
             resposta = json.loads(dados.get("result") or "")
         except ValueError as exc:
             raise IAError("a resposta do Claude veio sem o JSON pedido") from exc
+    return _ler_vereditos(resposta, candidatos)
 
+
+def ler_resposta_gemini(dados: dict, candidatos: dict[str, list]) -> dict[str, Veredito]:
+    """Lê a resposta do generateContent (JSON no texto) e valida lojas e índices."""
+    bloqueio = (dados.get("promptFeedback") or {}).get("blockReason")
+    if bloqueio:
+        raise IAError(f"o Gemini recusou o pedido ({bloqueio})")
+    candidates = dados.get("candidates") or []
+    if not candidates:
+        raise IAError("o Gemini respondeu sem conteúdo")
+    fim = candidates[0].get("finishReason")
+    if fim not in (None, "STOP"):
+        raise IAError(f"o Gemini parou antes do fim ({fim})")
+    partes = (candidates[0].get("content") or {}).get("parts") or []
+    texto = "".join(p.get("text", "") for p in partes if not p.get("thought"))
+    try:
+        resposta = json.loads(texto)
+    except ValueError as exc:
+        raise IAError("a resposta do Gemini veio sem o JSON pedido") from exc
+    return _ler_vereditos(resposta, candidatos)
+
+
+def _ler_vereditos(resposta: object, candidatos: dict[str, list]) -> dict[str, Veredito]:
     vereditos: dict[str, Veredito] = {}
     for v in resposta.get("lojas", []) if isinstance(resposta, dict) else []:
         loja = v.get("loja")
@@ -217,5 +251,106 @@ def julgar(
     candidatos: dict[str, list["ComparisonItem"]],
     termos: Optional[dict[str, list[str]]] = None,
 ) -> dict[str, Veredito]:
-    """Veredito por loja. Lança IAError se a IA falhar."""
+    """Veredito por loja (Claude). Lança IAError se a IA falhar."""
     return ler_resposta(_chamar_cli(montar_prompt(om, candidatos, termos)), candidatos)
+
+
+def _chamar_gemini(prompt: str) -> dict:
+    """generateContent com resposta em JSON no formato de SCHEMA."""
+    chave = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not chave:
+        raise IAError("falta a chave GEMINI_API_KEY")
+    corpo = {
+        "systemInstruction": {"parts": [{"text": SISTEMA}]},
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseJsonSchema": SCHEMA,
+        },
+    }
+    for tentativa in (1, 2):
+        try:
+            resp = requests.post(
+                _GEMINI_URL.format(GEMINI_MODELO),
+                json=corpo,
+                # chave no header, nunca na URL (que pode ir para logs)
+                headers={"x-goog-api-key": chave},
+                timeout=GEMINI_TIMEOUT,
+            )
+        except requests.Timeout as exc:
+            raise IAError(
+                f"o Gemini não respondeu em {GEMINI_TIMEOUT} s (servidor do Google lento)"
+            ) from exc
+        except requests.RequestException as exc:
+            raise IAError(f"falha de conexão com o Gemini: {exc.__class__.__name__}") from exc
+        if resp.status_code != 503 or tentativa == 2:
+            break
+        time.sleep(_GEMINI_ESPERA_503)  # picos de demanda costumam passar em segundos
+    if resp.status_code == 503:
+        raise IAError("o Gemini está sobrecarregado agora; tente mais tarde ou use o Claude")
+    if resp.status_code == 429:
+        raise IAError("cota gratuita do Gemini esgotada; tente mais tarde ou use o Claude")
+    if resp.status_code in (401, 403):
+        raise IAError("chave do Gemini inválida ou sem permissão")
+    if resp.status_code != 200:
+        raise IAError(f"o Gemini respondeu HTTP {resp.status_code}: {resp.text[:200]}")
+    try:
+        return resp.json()
+    except ValueError as exc:
+        raise IAError("a resposta do Gemini não é JSON") from exc
+
+
+def julgar_gemini(
+    om: "OdontoMasterProduct",
+    candidatos: dict[str, list["ComparisonItem"]],
+    termos: Optional[dict[str, list[str]]] = None,
+) -> dict[str, Veredito]:
+    """Veredito por loja (Gemini). Lança IAError se a IA falhar."""
+    return ler_resposta_gemini(_chamar_gemini(montar_prompt(om, candidatos, termos)), candidatos)
+
+
+# Provedor → (rótulo na tela, função juiz)
+PROVEDORES: dict[str, tuple[str, Callable[..., dict[str, Veredito]]]] = {
+    "claude": ("Claude", julgar),
+    "gemini": ("Gemini", julgar_gemini),
+}
+DESLIGADA = "off"
+
+
+def disponiveis() -> dict[str, str]:
+    """Provedor → motivo de estar indisponível ("" = disponível)."""
+    return {
+        "claude": "" if shutil.which("claude") else "só local, com o Claude Code instalado",
+        "gemini": "" if os.environ.get("GEMINI_API_KEY", "").strip() else "falta a chave GEMINI_API_KEY",
+    }
+
+
+def padrao() -> str:
+    """
+    Provedor usado quando o navegador não escolheu: COMPARADOR_IA (cli/claude,
+    gemini, off) se disponível; senão Gemini, se houver chave; senão Claude,
+    se houver o CLI; senão desligada.
+    """
+    livres = [p for p, motivo in disponiveis().items() if not motivo]
+    pedido = {"cli": "claude"}.get(os.environ.get("COMPARADOR_IA", ""), os.environ.get("COMPARADOR_IA", ""))
+    if pedido == DESLIGADA:
+        return DESLIGADA
+    if pedido in livres:
+        return pedido
+    for p in ("gemini", "claude"):
+        if p in livres:
+            return p
+    return DESLIGADA
+
+
+def escolher(pedido: Optional[str]) -> str:
+    """Valida a escolha do navegador (cookie/parâmetro): inválida ou indisponível → padrão."""
+    if pedido == DESLIGADA:
+        return DESLIGADA
+    if pedido in PROVEDORES and not disponiveis()[pedido]:
+        return pedido
+    return padrao()
+
+
+def juiz(provedor: str) -> Optional[Callable[..., dict[str, Veredito]]]:
+    return PROVEDORES[provedor][1] if provedor in PROVEDORES else None

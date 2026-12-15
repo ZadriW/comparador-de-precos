@@ -114,6 +114,9 @@ _EAN_MISMATCH_CAP = round(EXACT_THRESHOLD - 0.01, 3)
 _IA_CANDIDATOS = 30
 _RESGATE_MOTIVO = " (achado na busca extra da IA)"
 
+# compare_by_sku sem ``juiz``: vale o do construtor
+_PADRAO = object()
+
 
 # ---------------------------------------------------------------------------
 # Dataclasses de resultado
@@ -272,6 +275,8 @@ class ComparisonResult:
     service_error: bool = False
     # A IA de apoio falhou: a escolha ficou com as regras
     ia_erro: Optional[str] = None
+    # Quem julgou: "Claude" | "Gemini" (None = sem IA)
+    ia_provedor: Optional[str] = None
 
     @property
     def found_on_odonto_master(self) -> bool:
@@ -310,6 +315,7 @@ class ComparisonResult:
             "error": self.error,
             "service_error": self.service_error,
             "ia_erro": self.ia_erro,
+            "ia_provedor": self.ia_provedor,
             "odonto_master_product": (
                 self.odonto_master_product.to_dict()
                 if self.odonto_master_product
@@ -632,7 +638,9 @@ class PriceComparator:
     # Método público
     # ------------------------------------------------------------------
 
-    def compare_by_sku(self, sku: str, use_cache: bool = True) -> ComparisonResult:
+    def compare_by_sku(
+        self, sku: str, use_cache: bool = True, juiz: object = _PADRAO
+    ) -> ComparisonResult:
         """
         Ponto de entrada principal.
 
@@ -642,7 +650,11 @@ class PriceComparator:
         4. Retorna um ComparisonResult.
 
         ``use_cache=False`` refaz as buscas nas lojas (preços atualizados).
+        ``juiz``: a IA desta comparação (ia.julgar, ia.julgar_gemini; None =
+        sem IA). Por chamada, porque o comparador atende requisições em
+        paralelo; sem ele, vale o do construtor.
         """
+        juiz = self._juiz if juiz is _PADRAO else juiz
         sku = sku.strip()
         logger.info("Iniciando comparação para SKU: %s", sku)
 
@@ -709,7 +721,7 @@ class PriceComparator:
                     use_cache,
                     ref_pkg,
                     # com a IA, todos os termos rodam: ela escolhe entre tudo
-                    completa=self._juiz is not None,
+                    completa=juiz is not None,
                 ): nome
                 for nome, fetch in self._fetchers.items()
             }
@@ -738,7 +750,11 @@ class PriceComparator:
             odonto_master_product=om_product,
             stores=stores,
             search_term_used=queries[0] if queries else "",
-            ia_erro=self._julgar(om_product, stores, use_cache, buscar),
+            ia_erro=self._julgar(om_product, stores, use_cache, buscar, juiz),
+            ia_provedor=next(
+                (rotulo for rotulo, f in ia.PROVEDORES.values() if f is juiz),
+                "IA" if juiz else None,
+            ),
         )
 
     def _julgar(
@@ -747,6 +763,7 @@ class PriceComparator:
         stores: dict[str, StoreResult],
         use_cache: bool,
         buscar: Callable[[str, list[str]], StoreResult],
+        juiz: Optional[Callable[..., dict[str, ia.Veredito]]],
     ) -> Optional[str]:
         """
         Pede à IA de apoio o veredito das lojas consultadas (EAN idêntico
@@ -754,7 +771,7 @@ class PriceComparator:
         aplica e faz a busca de resgate. Devolve o erro da IA, se houver: a
         comparação segue com a escolha das regras.
         """
-        if not self._juiz:
+        if not juiz:
             return None
         candidatos = {
             nome: st.candidatos
@@ -764,14 +781,14 @@ class PriceComparator:
         if not candidatos:
             return None
         try:
-            vereditos = self._veredito(om_product, candidatos, stores, use_cache)
+            vereditos = self._veredito(om_product, candidatos, stores, use_cache, juiz)
         except Exception as exc:  # a IA nunca derruba a comparação
             logger.warning("IA de apoio falhou: %s", exc)
             return str(exc) or exc.__class__.__name__
         for nome, v in vereditos.items():
             logger.info("IA → %s: %s (%s) %s %s", nome, v.escolha, v.confianca, v.motivo, v.termos)
             _aplicar_veredito(stores[nome], v)
-        self._resgatar(om_product, stores, vereditos, use_cache, buscar)
+        self._resgatar(om_product, stores, vereditos, use_cache, buscar, juiz)
         return None
 
     def _veredito(
@@ -780,17 +797,18 @@ class PriceComparator:
         candidatos: dict[str, list[ComparisonItem]],
         stores: dict[str, StoreResult],
         use_cache: bool,
+        juiz: Callable[..., dict[str, ia.Veredito]],
     ) -> dict[str, ia.Veredito]:
-        """Chama o juiz (com os termos já buscados), com cache de 15 min."""
+        """Chama o juiz (com os termos já buscados), com cache de 15 min por juiz."""
         key = ("ia", repr(
-            (om_product.sku, [(n, [_product_key(i.concorrente) for i in c])
-                              for n, c in candidatos.items()])
+            (getattr(juiz, "__name__", type(juiz).__name__), om_product.sku,
+             [(n, [_product_key(i.concorrente) for i in c]) for n, c in candidatos.items()])
         ))
         cached = self._cache.get(key) if use_cache else None
         if cached is not None:
             return cached[0]
         termos = {nome: list(stores[nome].termos_usados) for nome in candidatos}
-        vereditos = self._juiz(om_product, candidatos, termos)
+        vereditos = juiz(om_product, candidatos, termos)
         self._cache.set(key, [vereditos])
         return vereditos
 
@@ -801,6 +819,7 @@ class PriceComparator:
         vereditos: dict[str, ia.Veredito],
         use_cache: bool,
         buscar: Callable[[str, list[str]], StoreResult],
+        juiz: Callable[..., dict[str, ia.Veredito]],
     ) -> None:
         """
         Busca de resgate: nas lojas em que a IA não achou o produto, busca os
@@ -845,7 +864,7 @@ class PriceComparator:
             return
 
         try:
-            vereditos = self._veredito(om_product, candidatos, stores, use_cache)
+            vereditos = self._veredito(om_product, candidatos, stores, use_cache, juiz)
         except Exception as exc:  # o resgate é um bônus: falha não vira ia_erro
             logger.warning("IA de apoio falhou na busca de resgate: %s", exc)
             return
